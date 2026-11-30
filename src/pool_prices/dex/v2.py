@@ -13,7 +13,6 @@ from pool_prices.chain.multicall import (
     aggregate3,
     selector,
 )
-from pool_prices.dex.abis import UNISWAP_V2_PAIR_ABI
 from pool_prices.errors import InsufficientLiquidityError, UnsupportedPairError
 from pool_prices.models import Pool, Quote, Token
 
@@ -22,6 +21,34 @@ logger = logging.getLogger(__name__)
 FEE_DENOMINATOR = 1000000
 GET_RESERVES_SELECTOR = selector("getReserves()")
 RESERVES_RESPONSE_SIZE = 96
+
+UNISWAP_V2_PAIR_ABI: list[dict[str, Any]] = [
+    {
+        "name": "getReserves",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [
+            {"name": "_reserve0", "type": "uint112"},
+            {"name": "_reserve1", "type": "uint112"},
+            {"name": "_blockTimestampLast", "type": "uint32"},
+        ],
+    },
+    {
+        "name": "token0",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [{"name": "", "type": "address"}],
+    },
+    {
+        "name": "token1",
+        "type": "function",
+        "stateMutability": "view",
+        "inputs": [],
+        "outputs": [{"name": "", "type": "address"}],
+    },
+]
 
 
 async def fetch_reserves(w3: AsyncWeb3[Any], pair_address: str) -> tuple[int, int]:
@@ -48,6 +75,7 @@ async def fetch_reserves_many(
     multicall_address: str = MULTICALL3_ADDRESS,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     max_concurrent: int = DEFAULT_MAX_CONCURRENT,
+    block_identifier: int | None = None,
 ) -> list[tuple[int, int] | None]:
     calls = [Call(target=address, call_data=GET_RESERVES_SELECTOR) for address in pair_addresses]
     results = await aggregate3(
@@ -56,6 +84,7 @@ async def fetch_reserves_many(
         multicall_address=multicall_address,
         chunk_size=chunk_size,
         max_concurrent=max_concurrent,
+        block_identifier=block_identifier,
     )
 
     return [decode_reserves(r.return_data) if r.success else None for r in results]
@@ -79,7 +108,7 @@ def get_amount_out(amount_in: int, reserve_in: int, reserve_out: int, fee: int) 
 def quote_from_reserves(
     pool: Pool, token_in: Token, token_out: Token, amount_in: int, reserves: tuple[int, int]
 ) -> Quote:
-    if len(pool.tokens) != 2 or not pool.suppports_pair(token_in, token_out):
+    if len(pool.tokens) != 2 or not pool.supports_pair(token_in, token_out):
         raise UnsupportedPairError(f"pool {pool.address} cannot swap these tokens")
 
     token0, token1 = sorted(pool.tokens, key=lambda token: token.address)
@@ -118,9 +147,10 @@ async def quote_many(
     multiall_address: str = MULTICALL3_ADDRESS,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     max_concurrent: int = DEFAULT_MAX_CONCURRENT,
+    block_identifier: int | None = None,
 ) -> list[Quote]:
     candidates = [
-        pool for pool in pools if len(pool.tokens) == 2 and pool.suppports_pair(token_in, token_out)
+        pool for pool in pools if len(pool.tokens) == 2 and pool.supports_pair(token_in, token_out)
     ]
 
     reserves = await fetch_reserves_many(
@@ -129,6 +159,7 @@ async def quote_many(
         multicall_address=multiall_address,
         chunk_size=chunk_size,
         max_concurrent=max_concurrent,
+        block_identifier=block_identifier,
     )
 
     quotes: list[Quote] = []

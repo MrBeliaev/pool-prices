@@ -13,6 +13,12 @@ from pydantic import (
 ADDRESS_PATTERN = r"^0x[0-9a-fA-F]{40}$"
 Address = Annotated[str, Field(pattern=ADDRESS_PATTERN), AfterValidator(str.lower)]
 
+PoolRef = Annotated[
+    str, Field(pattern=r"^0x([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"), AfterValidator(str.lower)
+]
+
+ZERO_ADDRESS = "0x" + "0" * 40
+
 UINT256_MAX = 2**256 - 1
 Uint256 = Annotated[
     int,
@@ -58,11 +64,13 @@ class Pool(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     dex_id: int = Field(gt=0)
-    address: Address
+    address: PoolRef
     # Curve, Balancer > 2 tokens
     tokens: tuple[Token, ...] = Field(min_length=2)
     # 0.3% = 3000
     fee: int = Field(ge=0, lt=1000000)
+    tick_spacing: int | None = Field(default=None, ge=-(2**23), lt=2**23)
+    hooks: Address | None = None
 
     @model_validator(mode="after")
     def tokens_must_be_unique(self) -> Self:
@@ -70,7 +78,21 @@ class Pool(BaseModel):
             raise ValueError("pool tokens must be unique")
         return self
 
-    def suppports_pair(self, token_in: Token, token_out: Token) -> bool:
+    @property
+    def is_v4(self) -> bool:
+        return len(self.address) == 66
+
+    @model_validator(mode="after")
+    def v4_params_match_pool_kind(self) -> Self:
+        has_params = self.tick_spacing is not None and self.hooks is not None
+        has_any = self.tick_spacing is not None or self.hooks is not None
+        if self.is_v4 and not has_params:
+            raise ValueError("v4 pool requires tick_spacing and hooks")
+        if not self.is_v4 and has_any:
+            raise ValueError("tick_spacing and hooks are only for v4 pools")
+        return self
+
+    def supports_pair(self, token_in: Token, token_out: Token) -> bool:
         return token_in != token_out and token_in in self.tokens and token_out in self.tokens
 
 
@@ -83,3 +105,35 @@ class Quote(BaseModel):
     amount_in: Annotated[Uint256, Field(gt=0)]
     amount_out: Uint256
     pool_liquidity_out: Uint256
+
+
+class Route(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    hops: tuple[Quote, ...] = Field(min_length=1, max_length=3)
+
+    @model_validator(mode="after")
+    def hops_must_be_chained(self) -> Self:
+        for previous, current in zip(self.hops, self.hops[1:], strict=False):
+            if previous.token_out != current.token_in:
+                raise ValueError("route hops must share tokens: hop out != next hop in")
+            if previous.amount_out != current.amount_in:
+                raise ValueError(
+                    "route hops must pass the whole amount to the next hopget_quotes_at_block"
+                )
+        return self
+
+    @property
+    def token_in(self) -> Token:
+        return self.hops[0].token_in
+
+    @property
+    def token_out(self) -> Token:
+        return self.hops[-1].token_out
+
+    @property
+    def amount_in(self) -> int:
+        return self.hops[0].amount_in
+
+    @property
+    def amount_out(self) -> int:
+        return self.hops[-1].amount_out

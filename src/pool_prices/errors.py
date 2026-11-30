@@ -17,3 +17,7 @@ class NoRouteError(PoolPricesError):
 
 class QuotersFailedError(PoolPricesError):
     """All quote attempts failed, for example, due to an unavailable RPC endpoint."""
+
+
+class MisconfiguredDexError(PoolPricesError):
+    """The DEX configuration is incomplete or invalid for quote calculation."""

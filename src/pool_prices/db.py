@@ -18,6 +18,8 @@ FIND_POOLS_SQL = """
     p.address,
     p.dex_id,
     p.fee,
+    p.tick_spacing,
+    p.hooks,    
     json_agg(
         json_build_object(
             'chain_id', t.chain_id,
@@ -75,6 +77,9 @@ class DB:
     async def get_dex(self, dex_id: int) -> Dex | None:
         row = await self._pool.fetchrow(GET_DEX_SQL, dex_id)
         return dex_from_row(row) if row is not None else None
+
+    async def ping(self) -> None:
+        await self._pool.fetchrow("SELECT 1")
 
     async def find_pools(self, chain_id: int, token_a: str, token_b: str) -> list[Pool]:
         addresses = [token_a.lower(), token_b.lower()]

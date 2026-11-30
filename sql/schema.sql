@@ -21,11 +21,17 @@ CREATE TABLE IF NOT EXISTS tokens (
 );
 
 CREATE TABLE IF NOT EXISTS pools (
-    id      SERIAL  PRIMARY KEY,
-    dex_id  INTEGER NOT NULL REFERENCES dexes (id),
-    address TEXT    NOT NULL,
-    fee     INTEGER NOT NULL CHECK (fee >= 0 AND fee < 1000000),
-    UNIQUE (dex_id, address)
+    id              SERIAL  PRIMARY KEY,
+    dex_id          INTEGER NOT NULL REFERENCES dexes (id),
+    address         TEXT    NOT NULL,
+    fee             INTEGER NOT NULL CHECK (fee >= 0 AND fee < 1000000),
+    tick_spacing    INTEGER,
+    hooks           TEXT,
+    UNIQUE (dex_id, address),
+    CONSTRAINT pools_v4_params CHECK (
+        (length(address) = 66 AND tick_spacing IS NOT NULL AND hooks IS NOT NULL)
+        OR (length(address) = 42 AND tick_spacing IS NULL AND hooks IS NULL)
+    )
 );
 
 CREATE OR REPLACE FUNCTION pools_fill_fee() RETURNS trigger AS $$
