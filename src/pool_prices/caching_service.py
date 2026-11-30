@@ -30,11 +30,13 @@ class CachingPriceService:
         max_size: int = 1024,
         on_event: CacheEvent | None = None,
         clock: Clock = time.monotonic,
+        intermediates_ttl: int = 60,
     ) -> None:
         self._inner = inner
         self._results: TTLCache[Key, PriceResult | RouteResult] = TTLCache(ttl, max_size, clock)
         self._flight: SingleFlight[Key, PriceResult | RouteResult] = SingleFlight()
         self._on_event = on_event or (lambda _eveny: None)
+        self._intermediates: TTLCache[int, tuple[str, ...]] = TTLCache(intermediates_ttl)
 
     async def best_quote(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int

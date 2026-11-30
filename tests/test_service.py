@@ -39,11 +39,26 @@ def make_dex(dex_id: int, protocol: DexProtocol) -> Dex:
 
 
 class FakeDb:
-    def __init__(self, pools: list[Pool], dexes: list[Dex]) -> None:
+    def __init__(
+        self,
+        pools: list[Pool],
+        dexes: list[Dex],
+        intermediates: dict[int, list[str]] | None = None,
+    ) -> None:
         self.pools = pools
         self.dexes = {d.id: d for d in dexes}
+        self.intermediates = intermediates or {}
         self.find_calls: list[tuple[int, str, str]] = []
+        self.intermediate_calls: list[int] = []
+        self.intermediates_error: Exception | None = None
         self.ping_error: Exception | None = None
+
+    async def get_intermediates(self, chain_id: int) -> list[str]:
+        self.intermediate_calls.append(chain_id)
+        if self.intermediates_error is not None:
+            raise self.intermediates_error
+        # как настоящий DB.get_intermediates: адреса в нижнем регистре
+        return [a.lower() for a in self.intermediates.get(chain_id, [])]
 
     async def find_pools(self, chain_id: int, token_a: str, token_b: str) -> list[Pool]:
         self.find_calls.append((chain_id, token_a, token_b))
@@ -99,9 +114,20 @@ def service(
     pools: list[Pool],
     dexes: list[Dex],
     quoters: dict[DexProtocol, Quoter],
+    intermediates: Sequence[str] = (),
     **kwargs: Any,
 ) -> PriceService:
-    return PriceService(FakeDb(pools, dexes), w3=None, quoters=quoters, **kwargs)  # type: ignore[arg-type]
+    """`intermediates` попадают в FakeDb для сети 1, как флаг is_intermediate в базе."""
+    db = FakeDb(pools, dexes, {1: list(intermediates)})
+    return PriceService(db, w3=None, quoters=quoters, **kwargs)  # type: ignore[arg-type]
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
 
 
 async def test_best_quote_picks_highest_amount_out_and_sorts_the_rest() -> None:
@@ -397,3 +423,139 @@ async def test_two_hop_route_uses_best_pool_of_the_first_hop() -> None:
 
     two_hop = next(r for r in result.all if len(r.hops) == 2)
     assert two_hop.hops[0].pool.address == addr(2)
+
+
+# --- п. 1.4: промежуточные токены берутся из базы и кэшируются ---
+
+
+def routing_service(
+    db: FakeDb, reserves: dict[str, tuple[int, int]], **kwargs: Any
+) -> PriceService:
+    return PriceService(db, w3=None, quoters={"uniswap_v2": fake_quoter(reserves)}, **kwargs)  # type: ignore[arg-type]
+
+
+async def test_intermediates_are_loaded_from_db_for_requested_chain() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR], 10: [WETH_ADDR]})
+    svc = routing_service(db, reserves)
+
+    result = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert db.intermediate_calls == [1]
+    assert [len(r.hops) for r in result.all] == [2, 1]
+    assert result.best.hops[0].token_out == DAI
+
+
+async def test_intermediates_are_cached_between_route_requests() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR]})
+    svc = routing_service(db, reserves)
+
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 2 * 10**18)
+
+    assert db.intermediate_calls == [1]
+
+
+async def test_empty_intermediates_list_is_cached_too() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {})
+    svc = routing_service(db, reserves)
+
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert db.intermediate_calls == [1]
+
+
+async def test_intermediates_cache_expires_after_ttl() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: []})
+    clock = FakeClock()
+    svc = routing_service(db, reserves, intermediates_ttl=60.0, clock=clock)
+
+    first = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    assert [len(r.hops) for r in first.all] == [1]
+
+    db.intermediates[1] = [DAI_ADDR]  # флаг поставили в базе
+    clock.now = 59.0
+    cached = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    assert [len(r.hops) for r in cached.all] == [1]
+
+    clock.now = 60.0
+    refreshed = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    assert [len(r.hops) for r in refreshed.all] == [2, 1]
+    assert db.intermediate_calls == [1, 1]
+
+
+async def test_intermediates_are_cached_per_chain() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR], 10: []})
+    svc = routing_service(db, reserves)
+
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    await svc.best_route(10, WETH_ADDR, USDC_ADDR, 10**18)
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    await svc.best_route(10, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert db.intermediate_calls == [1, 10]
+
+
+async def test_zero_ttl_disables_intermediates_cache() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR]})
+    svc = routing_service(db, reserves, intermediates_ttl=0)
+
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert db.intermediate_calls == [1, 1]
+
+
+async def test_intermediates_db_failure_falls_back_to_direct_routes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR]})
+    db.intermediates_error = ConnectionError("db down")
+    svc = routing_service(db, reserves)
+
+    with caplog.at_level(logging.WARNING, logger="pool_prices.service"):
+        result = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert [len(r.hops) for r in result.all] == [1]
+    assert any(r.levelno >= logging.WARNING for r in caplog.records)
+
+
+async def test_intermediates_db_failure_is_not_cached() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR]})
+    db.intermediates_error = ConnectionError("db down")
+    svc = routing_service(db, reserves)
+
+    await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+    db.intermediates_error = None
+    result = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert db.intermediate_calls == [1, 1]
+    assert [len(r.hops) for r in result.all] == [2, 1]
+
+
+async def test_intermediate_equal_to_route_endpoint_is_skipped() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [WETH_ADDR, USDC_ADDR]})
+    svc = routing_service(db, reserves)
+
+    result = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert [len(r.hops) for r in result.all] == [1]
+
+
+async def test_best_quote_does_not_load_intermediates() -> None:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR]})
+    svc = routing_service(db, reserves)
+
+    await svc.best_quote(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert db.intermediate_calls == []

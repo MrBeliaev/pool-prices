@@ -144,7 +144,7 @@ async def quote_many(
     token_out: Token,
     amount_in: int,
     *,
-    multiall_address: str = MULTICALL3_ADDRESS,
+    multicall_address: str = MULTICALL3_ADDRESS,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     max_concurrent: int = DEFAULT_MAX_CONCURRENT,
     block_identifier: int | None = None,
@@ -156,7 +156,7 @@ async def quote_many(
     reserves = await fetch_reserves_many(
         w3,
         [pool.address for pool in candidates],
-        multicall_address=multiall_address,
+        multicall_address=multicall_address,
         chunk_size=chunk_size,
         max_concurrent=max_concurrent,
         block_identifier=block_identifier,

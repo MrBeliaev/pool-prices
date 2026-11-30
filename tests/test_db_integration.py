@@ -183,3 +183,88 @@ async def test_v4_pool_roundtrip_and_constraints(db: DB) -> None:
         10,
         hooks,
     )
+
+
+# --- п. 1.5: флаг is_intermediate в tokens ---
+
+MIGRATION_002_SQL = (
+    Path(__file__).parent.parent / "sql" / "migrations" / "002_intermediate_tokens.sql"
+).read_text()
+OTHER_CHAIN_TOKEN = "0x" + "0" * 38 + "cc"
+
+
+async def _flag(db: DB, chain_id: int, *addresses: str) -> None:
+    await db._pool.execute(  # type: ignore[attr-defined]
+        "UPDATE tokens SET is_intermediate = true"
+        " WHERE chain_id = $1 AND address = ANY($2::text[])",
+        chain_id,
+        list(addresses),
+    )
+
+
+async def test_tokens_are_not_intermediate_by_default(db: DB) -> None:
+    assert await db.get_intermediates(1) == []
+
+
+async def test_only_flagged_tokens_are_returned_in_id_order(db: DB) -> None:
+    await _flag(db, 1, DAI, WETH)
+
+    assert await db.get_intermediates(1) == [WETH, DAI]
+
+
+async def test_unflagging_removes_token_from_intermediates(db: DB) -> None:
+    await _flag(db, 1, WETH, DAI)
+    await db._pool.execute(  # type: ignore[attr-defined]
+        "UPDATE tokens SET is_intermediate = false WHERE address = $1", WETH
+    )
+
+    assert await db.get_intermediates(1) == [DAI]
+
+
+async def test_intermediates_of_other_chain_are_not_returned(db: DB) -> None:
+    await db._pool.execute(  # type: ignore[attr-defined]
+        """INSERT INTO tokens (id, chain_id, address, symbol, decimals, is_intermediate)
+           VALUES (100, 10, $1, 'WETH', 18, true), (101, 10, $2, 'OTHER', 18, true)""",
+        WETH,
+        OTHER_CHAIN_TOKEN,
+    )
+
+    assert await db.get_intermediates(1) == []
+    assert await db.get_intermediates(10) == [WETH, OTHER_CHAIN_TOKEN]
+    assert await db.get_intermediates(56) == []
+
+
+async def test_intermediates_are_returned_lowercase(db: DB) -> None:
+    mixed_case = "0x" + "AbCdEf" * 6 + "AbCd"
+    await db._pool.execute(  # type: ignore[attr-defined]
+        """INSERT INTO tokens (id, chain_id, address, symbol, decimals, is_intermediate)
+           VALUES (102, 137, $1, 'MIX', 18, true)""",
+        mixed_case,
+    )
+
+    assert await db.get_intermediates(137) == [mixed_case.lower()]
+
+
+async def test_is_intermediate_cannot_be_null(db: DB) -> None:
+    with pytest.raises(asyncpg.NotNullViolationError):
+        await db._pool.execute(  # type: ignore[attr-defined]
+            "UPDATE tokens SET is_intermediate = NULL WHERE id = 1"
+        )
+
+
+async def test_migration_002_flags_mainnet_tokens_and_is_idempotent(db: DB) -> None:
+    await db._pool.execute(MIGRATION_002_SQL)  # type: ignore[attr-defined]
+    await db._pool.execute(MIGRATION_002_SQL)  # type: ignore[attr-defined]
+
+    assert await db.get_intermediates(1) == [WETH, USDC, DAI]
+
+
+async def test_intermediates_index_is_partial_by_chain(db: DB) -> None:
+    indexdef = await db._pool.fetchval(  # type: ignore[attr-defined]
+        "SELECT indexdef FROM pg_indexes"
+        " WHERE indexname = 'tokens_intermediate_idx' AND schemaname = current_schema()"
+    )
+
+    assert indexdef is not None
+    assert "(chain_id)" in indexdef
+    assert "WHERE is_intermediate" in indexdef

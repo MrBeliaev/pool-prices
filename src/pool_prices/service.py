@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -7,13 +8,16 @@ from typing import Any, Protocol
 
 from web3 import AsyncWeb3
 
+from pool_prices.cache import Clock, TTLCache
 from pool_prices.dex import v2, v3, v4
 from pool_prices.errors import NoRouteError, QuotersFailedError, UnsupportedPairError
 from pool_prices.models import Dex, DexProtocol, Pool, Quote, Route, Token
 
 logger = logging.getLogger(__name__)
 
-Quoter = Callable[[AsyncWeb3[Any], Sequence[Pool], Token, Token, int], Awaitable[list[Quote]]]
+Quoter = Callable[
+    [AsyncWeb3[Any], Dex, Sequence[Pool], Token, Token, int, int | None], Awaitable[list[Quote]]
+]
 
 
 async def _quote_v2(
@@ -38,9 +42,11 @@ BlockSource = Callable[[], Awaitable[int]]
 
 
 class PoolSource(Protocol):
-    async def find_pools(self, chaon_id: int, token_a: str, token_b: str) -> list[Pool]: ...
+    async def find_pools(self, chain_id: int, token_a: str, token_b: str) -> list[Pool]: ...
 
     async def get_dex(self, dex_id: int) -> Dex | None: ...
+
+    async def get_intermediates(self, chain_id: int) -> list[str]: ...
 
     async def ping(self) -> None: ...
 
@@ -92,14 +98,30 @@ class PriceService:
         quoters: Mapping[DexProtocol, Quoter] = QUOTERS,
         total_timeout: float = 10.0,
         block_source: BlockSource | None = None,
-        intermediates: Sequence[str] = (),
+        intermediates_ttl: int = 60,
+        clock: Clock = time.monotonic,
     ) -> None:
         self._db = db
         self._w3 = w3
         self._quoters = quoters
         self._total_timeout = total_timeout
         self._block_source = block_source
-        self._intermediates = tuple(a.lower() for a in intermediates)
+        self._intermediates: TTLCache[int, tuple[str, ...]] = TTLCache(
+            intermediates_ttl, clock=clock
+        )
+
+    async def _intermediates_for(self, chain_id: int) -> tuple[str, ...]:
+        cached = self._intermediates.get(chain_id)
+        if cached is not None:
+            return cached
+        try:
+            loaded = tuple(a.lower() for a in await self._db.get_intermediates(chain_id))
+        except Exception:
+            logger.warning("chain_id %s: could not load intermediates", chain_id, exc_info=True)
+            return ()
+        self._intermediates.set(chain_id, loaded)
+
+        return loaded
 
     async def get_quotes(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
@@ -222,7 +244,8 @@ class PriceService:
     async def _routes(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int, block: int | None
     ) -> list[Route]:
-        intermediates = [x for x in self._intermediates if x not in (token_in, token_out)]
+        candidates = await self._intermediates_for(chain_id)
+        intermediates = [x for x in candidates if x not in (token_in, token_out)]
         outcomes = await asyncio.gather(
             self._direct_routes(chain_id, token_in, token_out, amount_in, block),
             *(
@@ -276,7 +299,7 @@ class PriceService:
 
         return [Route(hops=(first, second_quotes[0]))]
 
-    async def _group_by_dex(self, pools: Sequence[Pool]) -> dict[DexProtocol, list[Pool]]:
+    async def _group_by_dex(self, pools: Sequence[Pool]) -> dict[Dex, list[Pool]]:
         dex_ids = sorted({pool.dex_id for pool in pools})
         dexes = dict(
             zip(dex_ids, await asyncio.gather(*(self._db.get_dex(i) for i in dex_ids)), strict=True)

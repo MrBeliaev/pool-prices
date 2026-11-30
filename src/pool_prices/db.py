@@ -44,6 +44,12 @@ FIND_POOLS_SQL = """
     ORDER BY p.id
 """
 
+GET_INTERMEDIATES_SQL = """
+    SELECT address FROM tokens
+    WHERE chain_id = $1 AND is_intermediate
+    ORDER BY id
+"""
+
 
 class Row(Protocol):
     def keys(self) -> Iterable[str]: ...
@@ -85,6 +91,10 @@ class DB:
         addresses = [token_a.lower(), token_b.lower()]
         rows = await self._pool.fetch(FIND_POOLS_SQL, chain_id, addresses)
         return [pool_from_row(row) for row in rows]
+
+    async def get_intermediates(self, chain_id: int) -> list[str]:
+        rows = await self._pool.fetch(GET_INTERMEDIATES_SQL, chain_id)
+        return [row["address"].lower() for row in rows]
 
 
 @asynccontextmanager

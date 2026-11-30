@@ -61,7 +61,7 @@ class ErrorResponse(BaseModel):
     detail: str
 
 
-def route_response(route: Route) -> RoutesResponse:
+def route_response(route: Route) -> RouteResponse:
     return RouteResponse(
         token_in=route.token_in,
         token_out=route.token_out,
@@ -105,7 +105,7 @@ def create_app(provider: PriceProvider | None = None, metrics: Metrics | None = 
                     w3,
                     total_timeout=settings.request_timeout_seconds,
                     block_source=lambda: _block_number(w3),
-                    intermediates=settings.intermediate_tokens,
+                    intermediates_ttl=settings.intermediates_ttl,
                 )
                 app.state.provider = CachingPriceService(
                     service,
