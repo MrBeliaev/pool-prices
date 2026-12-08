@@ -135,7 +135,7 @@ class _FakeW3:
 async def test_fetch_reserves_uses_checksum_address_and_drops_timestamp() -> None:
     w3 = _FakeW3((USDC_RESERVE, WETH_RESERVE, 1_700_000_000))
 
-    reserves = await fetch_reserves(w3, PAIR.lower())
+    reserves = await fetch_reserves(w3, PAIR.lower())  # type: ignore[arg-type]
 
     assert reserves == (USDC_RESERVE, WETH_RESERVE)
     assert w3.eth.contract_addresses == [AsyncWeb3.to_checksum_address(PAIR)]
@@ -150,6 +150,6 @@ async def test_quote_reads_reserves_then_calculates(
 
     monkeypatch.setattr(v2, "fetch_reserves", fake_fetch)
 
-    _quote = await quote(None, pool, weth, usdc, ONE_WETH)
+    _quote = await quote(None, pool, weth, usdc, ONE_WETH)  # type: ignore[arg-type]
 
     assert _quote.amount_out == get_amount_out(ONE_WETH, WETH_RESERVE, USDC_RESERVE, pool.fee)

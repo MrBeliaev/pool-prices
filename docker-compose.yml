@@ -1,0 +1,50 @@
+# Local stack: PostgreSQL, one-shot migrations, the API on http://localhost:8000
+#   docker compose up --build -d
+# Override chains with the CHAINS environment variable (same JSON format as the app).
+
+x-database-url: &database-url postgres://pool_prices:pool_prices@db:5432/pool_prices
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: pool_prices
+      POSTGRES_PASSWORD: pool_prices
+      POSTGRES_DB: pool_prices
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pool_prices -d pool_prices"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    image: pool-prices:local  # built by the api service
+    pull_policy: never
+    command:
+      - sh
+      - -c
+      # empty database: build it from schema.sql; existing one: apply pending migrations
+      - python -m pool_prices.migrate init || python -m pool_prices.migrate
+    environment:
+      DATABASE_URL: *database-url
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    build: .
+    image: pool-prices:local
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: *database-url
+      CHAINS: '${CHAINS:-[{"chain_id": 1, "rpc_url": "https://eth.drpc.org"}]}'
+      LOG_JSON: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

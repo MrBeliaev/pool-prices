@@ -25,7 +25,7 @@ def quoter_response(amount_out: int) -> bytes:
 
 
 def quoter_for(rates: dict[int, int]):  # type: ignore[no-untyped-def]
-    """Фейк Quoter: amount_out = amount_in * rates[fee] / 10**12, нет fee в словаре: откат."""
+    """Fake Quoter: amount_out = amount_in * rates[fee] / 10**12; fee missing from rates: revert."""
 
     def respond(call_data: bytes) -> bytes | object:
         assert call_data[:4] == v3.QUOTE_EXACT_INPUT_SINGLE

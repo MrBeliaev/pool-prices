@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Lint, types, tests
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: pool_prices_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/pool_prices_test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked
+
+      - name: Ruff
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Mypy
+        run: uv run mypy src tests
+
+      - name: Tests with coverage
+        run: uv run pytest --cov --cov-report=term --cov-report=xml
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-xml
+          path: coverage.xml
+
+  docker:
+    name: Docker image and compose stack
+    runs-on: ubuntu-latest
+    needs: check
+    env:
+      # an unreachable RPC: the stack must still start, only readiness reports the chain down
+      CHAINS: '[{"chain_id": 1, "rpc_url": "http://127.0.0.1:9/"}]'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start stack
+        run: docker compose up --build -d
+
+      - name: Wait for the API
+        run: |
+          for i in $(seq 1 60); do
+            curl -fsS localhost:8000/health && exit 0
+            sleep 1
+          done
+          docker compose logs
+          exit 1
+
+      - name: Smoke test
+        run: |
+          curl -fsS localhost:8000/v1/chains | jq -e '.chains == [{"chain_id": 1}]'
+          ready=$(curl -sS -o ready.json -w '%{http_code}' localhost:8000/ready)
+          cat ready.json
+          test "$ready" = 503
+          jq -e '.db == true and .rpc["1"] == false' ready.json
+          docker compose logs migrate | grep -q "initialized from schema.sql"
+
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v

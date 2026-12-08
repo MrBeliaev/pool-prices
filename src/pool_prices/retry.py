@@ -5,6 +5,8 @@ from collections.abc import Awaitable, Callable
 
 import aiohttp
 
+from pool_prices.logsafe import describe_error
+
 logger = logging.getLogger(__name__)
 
 RETRYABLE_HTTP_STATUSES = frozenset({429, 500, 502, 503, 504})
@@ -40,7 +42,11 @@ async def retry[T](
                 raise
             delay = backoff_delay(attempt, base_delay, max_delay, rng())
             logger.warning(
-                "attampt %d/%d failed (%r), retrying in %.2fs", attempt + 1, attempts, error, delay
+                "attempt %d/%d failed (%s), retrying in %.2fs",
+                attempt + 1,
+                attempts,
+                describe_error(error),
+                delay,
             )
             await sleep(delay)
     raise AssertionError("unreachable")

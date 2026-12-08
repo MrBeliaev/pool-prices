@@ -17,3 +17,8 @@ wheels/
 
 notes/
 scripts/
+
+# Coverage reports
+.coverage
+coverage.xml
+htmlcov/

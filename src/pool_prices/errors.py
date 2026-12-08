@@ -21,3 +21,11 @@ class QuotersFailedError(PoolPricesError):
 
 class MisconfiguredDexError(PoolPricesError):
     """The DEX configuration is incomplete or invalid for quote calculation."""
+
+
+class UnsupportedChainError(PoolPricesError):
+    """The requested chain_id is not configured in CHAINS."""
+
+
+class ChainMismatchError(PoolPricesError):
+    """The RPC endpoint configured for a chain reports a different chain_id."""

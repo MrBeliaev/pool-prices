@@ -1,3 +1,5 @@
+import logging
+
 import aiohttp
 import pytest
 from multidict import CIMultiDict, CIMultiDictProxy
@@ -81,3 +83,21 @@ def test_is_transient_for_network_errors() -> None:
     assert is_transient(TimeoutError())
     assert is_transient(aiohttp.ServerDisconnectedError())
     assert not is_transient(RuntimeError("boom"))
+
+
+async def test_retry_log_has_attempt_number_and_status_but_not_the_url(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    secret = "s3cr3t-api-key"
+    url = URL(f"https://rpc.example/v2/{secret}")
+    info = aiohttp.RequestInfo(url, "POST", CIMultiDictProxy(CIMultiDict()), url)
+    flaky = Flaky(1, aiohttp.ClientResponseError(info, (), status=503))
+
+    with caplog.at_level(logging.WARNING, logger="pool_prices.retry"):
+        assert await retry(flaky, attempts=3, sleep=_no_sleep, rng=lambda: 0.0) == "ok"
+
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert "attempt 1/3 failed" in message
+    assert "ClientResponseError (status 503)" in message
+    assert secret not in caplog.text

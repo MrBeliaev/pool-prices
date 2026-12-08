@@ -43,6 +43,7 @@ def configure_logging(level: str = "INFO", *, json_format: bool = True) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    logging.getLogger("web3").setLevel(logging.WARNING)
 
 
 class Metrics:
@@ -51,11 +52,14 @@ class Metrics:
         self.requests = Counter(
             "http_requests_total",
             "HTTP requests",
-            ["method", "path", "status"],
+            ["method", "path", "status", "chain"],
             registry=self.registry,
         )
         self.latency = Histogram(
-            "http_request_duration_seconds", "HTTP latency", ["path"], registry=self.registry
+            "http_request_duration_seconds",
+            "HTTP latency",
+            ["path", "chain"],
+            registry=self.registry,
         )
         self.cache_events = Counter(
             "quote_cache_events_total", "Cache events", ["result"], registry=self.registry
@@ -63,11 +67,14 @@ class Metrics:
         self.rpc_calls = Counter(
             "rpc_requests_total",
             "Requests sent to the RPC node (including retries)",
+            ["chain"],
             registry=self.registry,
         )
 
     def start_rpc_counting(self) -> Callable[[], None]:
-        listener = self.rpc_calls.inc
+        def listener(chain: str) -> None:
+            self.rpc_calls.labels(chain).inc()
+
         stats.add_listener(listener)
         return lambda: stats.remove_listener(listener)
 
@@ -76,6 +83,16 @@ class Metrics:
 
 
 METRICS_CONTENT_TYPE = CONTENT_TYPE_LATEST
+
+
+def chain_label(request: Request) -> str:
+    raw = request.query_params.get("chain_id")
+    if raw is None:
+        return "none"
+    registry = getattr(request.app.state, "chains", None)
+    if registry is not None and raw.isdecimal() and int(raw) in registry:
+        return str(int(raw))
+    return "unknown"
 
 
 def install_middleware(app: FastAPI, metrics: Metrics) -> None:
@@ -95,6 +112,7 @@ def install_middleware(app: FastAPI, metrics: Metrics) -> None:
         finally:
             route = request.scope.get("route")
             path = route.path if route else "unmatched"
-            metrics.requests.labels(request.method, path, str(status)).inc()
-            metrics.latency.labels(path).observe(time.perf_counter() - started)
+            chain = chain_label(request)
+            metrics.requests.labels(request.method, path, str(status), chain).inc()
+            metrics.latency.labels(path, chain).observe(time.perf_counter() - started)
             request_id_var.reset(token)

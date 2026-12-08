@@ -84,7 +84,7 @@ def test_dex_rejects_unknown_protocol() -> None:
         Dex(
             id=1,
             name="SushiSwap",
-            protocol="sushiswap",  # type: ignore[arg-type]
+            protocol="sushiswap",
             chain_id=1,
             factory_address=V2_FACTORY,
         )
@@ -161,7 +161,7 @@ def _quote(weth: Token, usdc: Token, **overrides: int) -> Quote:
 
 
 def test_quote_accepts_amounts_beyond_int64(weth: Token, usdc: Token) -> None:
-    quote = _quote(weth, usdc, amount_in=10**19)  # больше BIGINT и int64
+    quote = _quote(weth, usdc, amount_in=10**19)  # exceeds BIGINT and int64
     assert quote.amount_in == 10**19
 
 

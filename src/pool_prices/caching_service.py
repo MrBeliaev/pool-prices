@@ -3,7 +3,7 @@ from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from pool_prices.cache import Clock, SingleFlight, TTLCache
-from pool_prices.service import PriceResult, RouteResult
+from pool_prices.service import PriceResult, Readiness, RouteResult
 
 
 class PriceProvider(Protocol):
@@ -15,7 +15,7 @@ class PriceProvider(Protocol):
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
     ) -> RouteResult: ...
 
-    async def ready(self) -> dict[str, bool]: ...
+    async def ready(self) -> Readiness: ...
 
 
 type Key = tuple[str, int, str, str, int]
@@ -30,7 +30,7 @@ class CachingPriceService:
         max_size: int = 1024,
         on_event: CacheEvent | None = None,
         clock: Clock = time.monotonic,
-        intermediates_ttl: int = 60,
+        intermediates_ttl: float = 60.0,
     ) -> None:
         self._inner = inner
         self._results: TTLCache[Key, PriceResult | RouteResult] = TTLCache(ttl, max_size, clock)
@@ -60,7 +60,7 @@ class CachingPriceService:
 
         return result
 
-    async def ready(self) -> dict[str, bool]:
+    async def ready(self) -> Readiness:
         return await self._inner.ready()
 
     async def _cached(
