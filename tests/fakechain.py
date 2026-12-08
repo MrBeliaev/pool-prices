@@ -37,6 +37,9 @@ class FakeChain:
         self.http_failures: list[int] = []
         self.active = 0
         self.max_active = 0
+        self.chain_id = 1
+        self.chain_id_delay = 0.0
+        self.methods: list[str] = []
 
     @property
     def rpc_calls(self) -> int:
@@ -47,8 +50,10 @@ class FakeChain:
             return web.Response(status=self.http_failures.pop(0))
         body = await request.json()
         method = body["method"]
+        self.methods.append(method)
         if method == "eth_chainId":
-            return self._ok(body, "0x1")
+            await asyncio.sleep(self.chain_id_delay)
+            return self._ok(body, hex(self.chain_id))
         if method == "eth_blockNumber":
             return self._ok(body, hex(self.block_number))
         if method != "eth_call":

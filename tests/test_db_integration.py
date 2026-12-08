@@ -73,12 +73,14 @@ async def _seed(pool: asyncpg.Pool) -> None:
     )
 
 
-async def test_get_dex(db: DB) -> None:
-    dex = await db.get_dex(2)
-    assert dex is not None
-    assert dex.protocol == "uniswap_v3"
-    assert dex.quoter_address == "0x61ffe014ba17989e743c5f6cb21bf9697530b21e"
-    assert await db.get_dex(999) is None
+async def test_get_dexes(db: DB) -> None:
+    dexes = await db.get_dexes([2, 3, 999])
+
+    assert sorted(dexes) == [2, 3]
+    assert dexes[2].protocol == "uniswap_v3"
+    assert dexes[2].quoter_address == "0x61ffe014ba17989e743c5f6cb21bf9697530b21e"
+    assert dexes[3].name == "PancakeSwap V2"
+    assert await db.get_dexes([]) == {}
 
 
 async def test_find_pools_returns_only_pools_with_both_tokens(db: DB) -> None:
@@ -106,12 +108,10 @@ async def test_find_pools_other_chain_is_empty(db: DB) -> None:
 
 
 async def test_dex_default_fee_is_loaded(db: DB) -> None:
-    fork = await db.get_dex(3)
-    assert fork is not None and fork.fee == 2_500
-    original = await db.get_dex(1)
-    assert original is not None and original.fee == 3_000
-    v3 = await db.get_dex(2)
-    assert v3 is not None and v3.fee is None
+    dexes = await db.get_dexes([1, 2, 3])
+    assert dexes[3].fee == 2_500
+    assert dexes[1].fee == 3_000
+    assert dexes[2].fee is None
 
 
 async def test_trigger_fills_pool_fee_from_dex_unless_pool_has_its_own(db: DB) -> None:
@@ -145,7 +145,7 @@ async def test_v3_dex_cannot_have_dex_level_fee(db: DB) -> None:
 async def test_v4_pool_roundtrip_and_constraints(db: DB) -> None:
     pool_id = "0x" + "ab" * 32
     hooks = "0x" + "0" * 40
-    async with db._pool.acquire() as conn:
+    async with db._pool.acquire() as conn:  # type: ignore[attr-defined]
         await conn.execute(
             """INSERT INTO dexes (id, name, protocol, chain_id, factory_address, quoter_address)
                VALUES (4, 'Uniswap V4', 'uniswap_v4', 1,
@@ -185,7 +185,7 @@ async def test_v4_pool_roundtrip_and_constraints(db: DB) -> None:
     )
 
 
-# --- п. 1.5: флаг is_intermediate в tokens ---
+# --- tokens.is_intermediate flag ---
 
 MIGRATION_002_SQL = (
     Path(__file__).parent.parent / "sql" / "migrations" / "002_intermediate_tokens.sql"
@@ -234,15 +234,15 @@ async def test_intermediates_of_other_chain_are_not_returned(db: DB) -> None:
     assert await db.get_intermediates(56) == []
 
 
-async def test_intermediates_are_returned_lowercase(db: DB) -> None:
+async def test_mixed_case_token_address_is_rejected(db: DB) -> None:
+    """Addresses are stored lowercase (migration 003): mixed case never reaches the service."""
     mixed_case = "0x" + "AbCdEf" * 6 + "AbCd"
-    await db._pool.execute(  # type: ignore[attr-defined]
-        """INSERT INTO tokens (id, chain_id, address, symbol, decimals, is_intermediate)
-           VALUES (102, 137, $1, 'MIX', 18, true)""",
-        mixed_case,
-    )
-
-    assert await db.get_intermediates(137) == [mixed_case.lower()]
+    with pytest.raises(asyncpg.CheckViolationError, match="tokens_address_lowercase"):
+        await db._pool.execute(  # type: ignore[attr-defined]
+            """INSERT INTO tokens (id, chain_id, address, symbol, decimals, is_intermediate)
+               VALUES (102, 137, $1, 'MIX', 18, true)""",
+            mixed_case,
+        )
 
 
 async def test_is_intermediate_cannot_be_null(db: DB) -> None:

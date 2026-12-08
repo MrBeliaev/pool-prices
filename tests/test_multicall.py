@@ -1,4 +1,5 @@
 import logging
+from typing import Any
 
 import pytest
 from web3.exceptions import Web3Exception
@@ -71,7 +72,7 @@ async def test_aggregate3_without_calls_makes_no_request(chain: FakeChain) -> No
 
 
 @pytest.mark.parametrize("kwargs", [{"chunk_size": 0}, {"max_concurrent": 0}])
-async def test_aggregate3_rejects_invalid_limits(chain: FakeChain, kwargs: dict[str, int]) -> None:
+async def test_aggregate3_rejects_invalid_limits(chain: FakeChain, kwargs: dict[str, Any]) -> None:
     async with open_web3(chain.url) as w3:
         with pytest.raises(ValueError):
             await aggregate3(w3, [Call(addr(1), b"")], **kwargs)
@@ -108,7 +109,7 @@ async def test_quote_many_skips_broken_empty_and_unrelated_pools(
         Pool(address=good1, dex_id=1, tokens=(weth, usdc), fee=3_000),
         Pool(address=broken, dex_id=1, tokens=(weth, usdc), fee=3_000),
         Pool(address=empty, dex_id=1, tokens=(weth, usdc), fee=3_000),
-        Pool(address=unrelated, dex_id=1, tokens=(weth, dai), fee=3_000),  # другая пара
+        Pool(address=unrelated, dex_id=1, tokens=(weth, dai), fee=3_000),  # different pair
         Pool(address=good2, dex_id=3, tokens=(weth, usdc), fee=2_500),
     ]
 
@@ -116,10 +117,10 @@ async def test_quote_many_skips_broken_empty_and_unrelated_pools(
         async with open_web3(chain.url) as w3:
             quotes = await quote_many(w3, pools, weth, usdc, 10**18)
 
-    assert [q.pool.address for q in quotes] == [good1, good2]  # порядок сохранён
+    assert [q.pool.address for q in quotes] == [good1, good2]  # order is preserved
     assert quotes[0].amount_out == get_amount_out(10**18, 1_000 * 10**18, 2_000_000 * 10**6, 3_000)
     assert quotes[1].amount_out == get_amount_out(10**18, 2_000 * 10**18, 4_000_000 * 10**6, 2_500)
-    assert chain.chunk_sizes == [4]  # посторонний пул в сеть не отправлялся
+    assert chain.chunk_sizes == [4]  # the unrelated pool was never sent to the node
     assert any("could not read reserves" in m and broken in m for m in caplog.messages)
     assert any("empty reserves" in m and empty in m for m in caplog.messages)
 
@@ -137,7 +138,7 @@ async def test_quote_many_with_no_matching_pools_makes_no_request(
 
 async def test_aggregate3_retries_transient_http_errors(chain: FakeChain) -> None:
     chain.contracts[addr(1)] = b"ok"
-    chain.http_failures = [503, 429]  # два сбоя подряд, третья попытка успешна
+    chain.http_failures = [503, 429]  # two failures in a row, the third attempt succeeds
     async with open_web3(chain.url) as w3:
         results = await aggregate3(w3, [Call(addr(1), b"\x01\x02\x03\x04")], retry_attempts=3)
     assert results == [CallResult(True, b"ok")]

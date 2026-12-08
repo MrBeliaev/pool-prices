@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from pool_prices.db import DB, FIND_POOLS_SQL, GET_DEX_SQL
+from pool_prices.db import DB, FIND_POOLS_SQL, GET_DEXES_SQL
 
 WETH = "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2"
 USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
@@ -32,29 +32,63 @@ def _token_json(address: str, symbol: str, decimals: int) -> dict[str, Any]:
     return {"chain_id": 1, "address": address, "symbol": symbol, "decimals": decimals}
 
 
-async def test_get_dex_maps_row_to_model() -> None:
-    row = {
-        "id": 2,
-        "name": "Uniswap V2",
-        "protocol": "uniswap_v2",
-        "chain_id": 1,
-        "factory_address": "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f",
-        "quoter_address": None,
-        "fee": 3_000,
+def _dex_row(dex_id: int, protocol: str = "uniswap_v2", chain_id: int = 1) -> dict[str, Any]:
+    return {
+        "id": dex_id,
+        "name": f"dex {dex_id}",
+        "protocol": protocol,
+        "chain_id": chain_id,
+        "factory_address": f"0x{dex_id:040x}",
+        "quoter_address": None if protocol == "uniswap_v2" else f"0x{dex_id + 100:040x}",
+        "fee": 3_000 if protocol == "uniswap_v2" else None,
     }
-    fake = FakePool(row=row)
-
-    dex = await DB(fake).get_dex(2)
-
-    assert dex is not None
-    assert dex.protocol == "uniswap_v2"
-    assert dex.fee == 3_000
-    assert dex.factory_address == row["factory_address"].lower()
-    assert fake.calls == [(GET_DEX_SQL, (2,))]
 
 
-async def test_get_dex_returns_none_when_missing() -> None:
-    assert await DB(FakePool(row=None)).get_dex(999) is None
+async def test_get_dexes_maps_rows_to_models_by_id_in_one_query() -> None:
+    rows = [
+        {**_dex_row(2), "factory_address": "0x5C69bEe701ef814a2B6a3EDD4B1652CB9cc5aA6f"},
+        _dex_row(7, "uniswap_v3", chain_id=8453),
+    ]
+    fake = FakePool(rows=rows)
+
+    dexes = await DB(fake).get_dexes([2, 7])
+
+    assert sorted(dexes) == [2, 7]
+    assert dexes[2].protocol == "uniswap_v2" and dexes[2].fee == 3_000
+    assert dexes[2].factory_address == rows[0]["factory_address"].lower()
+    assert dexes[7].chain_id == 8453 and dexes[7].quoter_address == f"0x{107:040x}"
+    assert fake.calls == [(GET_DEXES_SQL, ([2, 7],))]
+
+
+async def test_get_dexes_omits_missing_ids() -> None:
+    dexes = await DB(FakePool(rows=[_dex_row(1)])).get_dexes([1, 999])
+
+    assert list(dexes) == [1]
+
+
+async def test_get_dexes_with_no_ids_does_not_query() -> None:
+    fake = FakePool(rows=[_dex_row(1)])
+
+    assert await DB(fake).get_dexes([]) == {}
+    assert fake.calls == []
+
+
+async def test_get_dexes_accepts_any_sequence_and_sends_a_list() -> None:
+    fake = FakePool(rows=[])
+
+    await DB(fake).get_dexes((3, 1))
+
+    assert fake.calls == [(GET_DEXES_SQL, ([3, 1],))]
+
+
+def test_get_dexes_sql_selects_by_id_array() -> None:
+    assert "ANY($1::int[])" in GET_DEXES_SQL
+
+
+def test_find_pools_sql_filters_by_chain_of_the_dex() -> None:
+    normalized = " ".join(FIND_POOLS_SQL.split())
+    assert "JOIN dexes d ON d.id = p.dex_id" in normalized
+    assert "d.chain_id = $1" in normalized
 
 
 async def test_find_pools_parses_json_tokens_and_lowercases_input() -> None:

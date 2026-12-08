@@ -69,7 +69,7 @@ async def test_different_keys_run_independently() -> None:
     results = await asyncio.gather(
         flight.do("a", lambda: work("a")), flight.do("b", lambda: work("b"))
     )
-    assert results == ["a", "b"]
+    assert list(results) == ["a", "b"]
 
 
 async def test_error_reaches_all_waiters_and_is_not_remembered() -> None:
