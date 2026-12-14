@@ -6,6 +6,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PlainSerializer,
+    WithJsonSchema,
     model_validator,
 )
 
@@ -24,6 +25,7 @@ Uint256 = Annotated[
     int,
     Field(ge=0, le=UINT256_MAX),
     PlainSerializer(str, return_type=str, when_used="json"),
+    WithJsonSchema({"type": "string", "pattern": "^[0-9]{1,78}$"}),
 ]
 
 DexProtocol = Literal["uniswap_v2", "uniswap_v3", "uniswap_v4"]

@@ -7,10 +7,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from pool_prices.caching_service import CachingPriceService, PriceProvider
-from pool_prices.chain.registry import ChainRegistry, open_chains
+from pool_prices.caching_service import PriceProvider
+from pool_prices.chain.registry import ChainRegistry
 from pool_prices.config import get_settings
-from pool_prices.db import open_db
 from pool_prices.errors import (
     NoRouteError,
     QuotersFailedError,
@@ -24,7 +23,8 @@ from pool_prices.observability import (
     configure_logging,
     install_middleware,
 )
-from pool_prices.service import PriceService, Readiness
+from pool_prices.runtime import open_runtime
+from pool_prices.service import Readiness
 
 logger = logging.getLogger(__name__)
 
@@ -102,23 +102,11 @@ def create_app(provider: PriceProvider | None = None, metrics: Metrics | None = 
                 return
             settings = get_settings()
             configure_logging(settings.log_level, json_format=settings.log_json)
-            async with (
-                open_db(settings.database_url) as db,
-                open_chains(
-                    settings.chains, default_timeout=settings.request_timeout_seconds
-                ) as chains,
-            ):
-                service = PriceService(
-                    db,
-                    chains,
-                    intermediates_ttl=settings.intermediates_ttl,
-                )
-                app.state.chains = chains
-                app.state.provider = CachingPriceService(
-                    service,
-                    ttl=settings.cache_ttl_seconds,
-                    on_event=lambda result: metrics.cache_events.labels(result).inc(),
-                )
+            async with open_runtime(
+                settings, on_cache_event=lambda result: metrics.cache_events.labels(result).inc()
+            ) as runtime:
+                app.state.chains = runtime.chains
+                app.state.provider = runtime.provider
                 yield
         finally:
             stop_counting()

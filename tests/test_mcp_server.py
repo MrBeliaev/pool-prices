@@ -1,0 +1,474 @@
+"""MCP server: tools, schemas, errors and lifecycle, through an in-memory MCP client."""
+
+import tomllib
+from collections.abc import AsyncGenerator, Iterator
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from mcp import Client
+from mcp.types import CallToolResult, TextContent, Tool
+
+from pool_prices import mcp_server
+from pool_prices.chain.registry import ChainContext, ChainRegistry
+from pool_prices.config import MULTICALL_ADDRESS
+from pool_prices.dex.v2 import quote_from_reserves
+from pool_prices.errors import (
+    NoRouteError,
+    PoolPricesError,
+    QuotersFailedError,
+    UnsupportedChainError,
+    UnsupportedPairError,
+)
+from pool_prices.models import Route
+from pool_prices.runtime import Runtime
+from pool_prices.service import PriceResult, RouteResult
+from tests.test_service import DAI, RICH, USDC, USDC_ADDR, WETH, WETH_ADDR, make_pool
+
+ROOT = Path(__file__).parent.parent
+SECRET = "s3cr3t-api-key"
+TOOLS = {"list_chains", "get_quote", "get_route"}
+BIG = 10**30  # far beyond 2**64: must survive JSON as a string
+
+
+class FakeProvider:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, int, str, str, int]] = []
+        self.error: Exception | None = None
+
+    async def best_quote(
+        self, chain_id: int, token_in: str, token_out: str, amount_in: int
+    ) -> PriceResult:
+        self.calls.append(("quote", chain_id, token_in, token_out, amount_in))
+        if self.error is not None:
+            raise self.error
+        best = quote_from_reserves(make_pool(1), WETH, USDC, amount_in, RICH)
+        other = quote_from_reserves(make_pool(2), WETH, USDC, amount_in, (RICH[0] // 2, RICH[1]))
+        return PriceResult(best=best, alternatives=(other,), block=19_000_000)
+
+    async def best_route(
+        self, chain_id: int, token_in: str, token_out: str, amount_in: int
+    ) -> RouteResult:
+        self.calls.append(("route", chain_id, token_in, token_out, amount_in))
+        if self.error is not None:
+            raise self.error
+        first = quote_from_reserves(make_pool(2, tokens=(WETH, DAI)), WETH, DAI, amount_in, RICH)
+        second = quote_from_reserves(
+            make_pool(3, tokens=(DAI, USDC)), DAI, USDC, first.amount_out, RICH
+        )
+        direct = quote_from_reserves(make_pool(1), WETH, USDC, amount_in, RICH)
+        return RouteResult(
+            best=Route(hops=(first, second)), alternatives=(Route(hops=(direct,)),), block=777
+        )
+
+
+def chain_registry(*chain_ids: int) -> ChainRegistry:
+    fake_w3: Any = object()
+    return ChainRegistry(
+        ChainContext(chain_id=i, w3=fake_w3, multicall_address=MULTICALL_ADDRESS, timeout=5.0)
+        for i in chain_ids
+    )
+
+
+class Lifecycle:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+        self.settings_seen: list[object] = []
+
+
+@pytest.fixture
+def provider() -> FakeProvider:
+    return FakeProvider()
+
+
+@pytest.fixture
+def lifecycle(monkeypatch: pytest.MonkeyPatch, provider: FakeProvider) -> Lifecycle:
+    """Replaces settings, logging setup and the real DB/RPC runtime with fakes."""
+    seen = Lifecycle()
+    settings = SimpleNamespace(log_level="INFO", log_json=False)
+
+    @asynccontextmanager
+    async def fake_open_runtime(received: object, **_: Any) -> AsyncGenerator[Runtime]:
+        seen.settings_seen.append(received)
+        seen.events.append("open")
+        try:
+            yield Runtime(provider=provider, chains=chain_registry(8453, 1))  # type: ignore[arg-type]
+        finally:
+            seen.events.append("close")
+
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: settings)
+    monkeypatch.setattr(mcp_server, "configure_logging", lambda *a, **k: None)
+    monkeypatch.setattr(mcp_server, "open_runtime", fake_open_runtime)
+    seen.settings_seen.append(settings)  # first item: the object get_settings returns
+    return seen
+
+
+def text_of(result: CallToolResult) -> str:
+    return "".join(block.text for block in result.content if isinstance(block, TextContent))
+
+
+def quote_args(**overrides: Any) -> dict[str, Any]:
+    return {
+        "chain_id": 1,
+        "token_in": WETH_ADDR,
+        "token_out": USDC_ADDR,
+        "amount_in": str(10**18),
+        **overrides,
+    }
+
+
+async def tools_by_name(client: Client) -> dict[str, Tool]:
+    return {tool.name: tool for tool in (await client.list_tools()).tools}
+
+
+def resolve(schema: dict[str, Any], node: dict[str, Any]) -> dict[str, Any]:
+    """Follow a local $ref (#/$defs/Name) inside a tool's JSON schema."""
+    ref = node.get("$ref")
+    if ref is None:
+        return node
+    resolved: dict[str, Any] = schema["$defs"][ref.rsplit("/", 1)[-1]]
+    return resolved
+
+
+# --- server and tool definitions ---
+
+
+def test_server_is_named_pool_prices() -> None:
+    assert mcp_server.mcp.name == "pool-prices"
+
+
+def test_server_instructions_explain_chains_and_amounts() -> None:
+    instructions = mcp_server.mcp.instructions or ""
+
+    assert "list_chains" in instructions
+    assert "smallest unit" in instructions
+
+
+async def test_server_exposes_exactly_the_read_only_tools(lifecycle: Lifecycle) -> None:
+    async with Client(mcp_server.mcp) as client:
+        tools = await tools_by_name(client)
+
+        assert set(tools) == TOOLS
+        for tool in tools.values():
+            assert tool.annotations is not None, tool.name
+            assert tool.annotations.read_only_hint is True, tool.name
+            assert tool.annotations.open_world_hint is True, tool.name
+
+
+async def test_every_tool_has_a_description_for_the_model(lifecycle: Lifecycle) -> None:
+    """The model picks tools by their description; an empty one makes a tool unusable."""
+    async with Client(mcp_server.mcp) as client:
+        for tool in (await tools_by_name(client)).values():
+            assert tool.description, f"{tool.name} has no description (add a docstring)"
+            assert len(tool.description) >= 20, tool.name
+
+
+@pytest.mark.parametrize("name", ["get_quote", "get_route"])
+async def test_quote_tools_input_schema(lifecycle: Lifecycle, name: str) -> None:
+    async with Client(mcp_server.mcp) as client:
+        schema = (await tools_by_name(client))[name].input_schema
+        properties = schema["properties"]
+
+        assert set(properties) == {"chain_id", "token_in", "token_out", "amount_in"}
+        assert set(schema["required"]) == set(properties)
+        assert "ctx" not in properties
+        assert properties["chain_id"]["type"] == "integer"
+        assert properties["chain_id"]["exclusiveMinimum"] == 0
+        for field in ("token_in", "token_out"):
+            assert properties[field]["pattern"] == "^0x[0-9a-fA-F]{40}$"
+        assert properties["amount_in"]["type"] == "string"
+        assert properties["amount_in"]["pattern"] == "^[0-9]{1,78}$"
+        assert "smallest unit" in properties["amount_in"]["description"]
+
+
+async def test_list_chains_takes_no_arguments(lifecycle: Lifecycle) -> None:
+    async with Client(mcp_server.mcp) as client:
+        schema = (await tools_by_name(client))["list_chains"].input_schema
+
+        assert schema.get("properties", {}) == {}
+
+
+async def test_quote_output_schema_declares_amounts_as_strings(lifecycle: Lifecycle) -> None:
+    """Amounts are serialized as strings; an `integer` schema makes clients reject them."""
+    async with Client(mcp_server.mcp) as client:
+        schema = (await tools_by_name(client))["get_quote"].output_schema
+        assert schema is not None
+
+        quote = resolve(schema, schema["properties"]["best"])
+        for field in ("amount_in", "amount_out", "pool_liquidity_out"):
+            assert resolve(schema, quote["properties"][field])["type"] == "string", field
+
+
+# --- tool calls ---
+
+
+async def test_list_chains_returns_configured_chains_in_order(lifecycle: Lifecycle) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("list_chains", {})
+
+        assert not result.is_error
+        assert result.structured_content == {"result": [8453, 1]}
+
+
+async def test_get_quote_returns_best_and_alternatives(
+    lifecycle: Lifecycle, provider: FakeProvider
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("get_quote", quote_args())
+
+        assert not result.is_error, text_of(result)
+        body = result.structured_content
+        assert body is not None
+        expected = quote_from_reserves(make_pool(1), WETH, USDC, 10**18, RICH)
+        assert body["best"]["amount_out"] == str(expected.amount_out)
+        assert body["best"]["pool"]["address"] == make_pool(1).address
+        assert len(body["alternatives"]) == 1
+        assert body["block_number"] == 19_000_000
+        assert provider.calls == [("quote", 1, WETH_ADDR, USDC_ADDR, 10**18)]
+
+
+async def test_get_quote_keeps_large_amounts_exact(lifecycle: Lifecycle) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("get_quote", quote_args(amount_in=str(BIG)))
+
+        assert not result.is_error, text_of(result)
+        body = result.structured_content
+        assert body is not None
+        assert body["best"]["amount_in"] == str(BIG)
+        assert isinstance(body["best"]["amount_out"], str)
+        assert body["best"]["amount_out"].isdecimal()  # bounded by the pool reserve
+
+
+async def test_get_quote_also_returns_text_content(lifecycle: Lifecycle) -> None:
+    """Clients without structured output support read the JSON text block."""
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("get_quote", quote_args())
+
+        assert '"amount_out"' in text_of(result)
+
+
+async def test_get_route_returns_hops_and_totals(
+    lifecycle: Lifecycle, provider: FakeProvider
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("get_route", quote_args(chain_id=8453))
+
+        assert not result.is_error, text_of(result)
+        body = result.structured_content
+        assert body is not None
+        best = body["best"]
+        assert [hop["token_out"]["symbol"] for hop in best["hops"]] == ["DAI", "USDC"]
+        assert best["amount_in"] == str(10**18)
+        assert best["amount_out"] == best["hops"][-1]["amount_out"]
+        assert [len(r["hops"]) for r in body["alternatives"]] == [1]
+        assert body["block_number"] == 777
+        assert provider.calls == [("route", 8453, WETH_ADDR, USDC_ADDR, 10**18)]
+
+
+# --- errors ---
+
+DOMAIN_ERRORS = [
+    NoRouteError("no pools for the pair on chain 1"),
+    UnsupportedChainError("chain 56 is not supported (supported: 8453, 1)"),
+    UnsupportedPairError("token_in and token_out must be different"),
+    QuotersFailedError("chain 1: rpc unavailable, could not fetch block number"),
+]
+
+
+@pytest.mark.parametrize("tool", ["get_quote", "get_route"])
+@pytest.mark.parametrize("error", DOMAIN_ERRORS, ids=lambda e: type(e).__name__)
+async def test_domain_errors_reach_the_model_as_tool_errors(
+    lifecycle: Lifecycle, provider: FakeProvider, tool: str, error: PoolPricesError
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        provider.error = error
+
+        result = await client.call_tool(tool, quote_args())
+
+        assert result.is_error
+        assert str(error) in text_of(result)
+
+
+@pytest.mark.parametrize("tool", ["get_quote", "get_route"])
+async def test_unexpected_errors_do_not_leak_their_message(
+    lifecycle: Lifecycle, provider: FakeProvider, tool: str
+) -> None:
+    """A raw exception can carry an RPC URL with an API key: only domain errors are shown."""
+    async with Client(mcp_server.mcp) as client:
+        provider.error = RuntimeError(f"POST https://rpc.example/v2/{SECRET} failed")
+
+        result = await client.call_tool(tool, quote_args())
+
+        assert result.is_error
+        assert SECRET not in text_of(result)
+
+
+@pytest.mark.parametrize("tool", ["get_quote", "get_route"])
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"token_in": "0x123"},
+        {"token_out": "USDC"},
+        {"amount_in": "1.5"},
+        {"amount_in": "-1"},
+        {"amount_in": "1" + "0" * 78},
+        {"amount_in": 1000},
+        {"chain_id": 0},
+        {"chain_id": -1},
+    ],
+    ids=[
+        "short-address",
+        "symbol-address",
+        "fraction",
+        "negative",
+        "too-long",
+        "number-not-string",
+        "zero-chain",
+        "negative-chain",
+    ],
+)
+async def test_invalid_input_is_rejected_before_the_service(
+    lifecycle: Lifecycle, provider: FakeProvider, tool: str, override: dict[str, Any]
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool(tool, quote_args(**override))
+
+        assert result.is_error
+        assert provider.calls == []
+
+
+async def test_missing_argument_is_rejected(lifecycle: Lifecycle, provider: FakeProvider) -> None:
+    async with Client(mcp_server.mcp) as client:
+        args = quote_args()
+        del args["amount_in"]
+
+        result = await client.call_tool("get_quote", args)
+
+        assert result.is_error
+        assert provider.calls == []
+
+
+# --- lifecycle and entry point ---
+
+
+async def test_runtime_is_opened_from_settings_and_closed_with_the_session(
+    lifecycle: Lifecycle,
+) -> None:
+    async with Client(mcp_server.mcp) as connected:
+        await connected.call_tool("list_chains", {})
+        assert lifecycle.events == ["open"]
+
+    assert lifecycle.events == ["open", "close"]
+    assert lifecycle.settings_seen[1] is lifecycle.settings_seen[0]
+
+
+async def test_tool_calls_write_nothing_to_stdout(
+    lifecycle: Lifecycle, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With the stdio transport stdout carries the protocol: any print corrupts it."""
+    async with Client(mcp_server.mcp) as client:
+        await client.call_tool("get_quote", quote_args())
+        await client.call_tool("get_route", quote_args())
+
+        assert capsys.readouterr().out == ""
+
+
+def test_main_runs_the_stdio_transport(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(mcp_server.mcp, "run", lambda **kwargs: calls.append(kwargs))
+
+    mcp_server.main()
+
+    assert calls == [{"transport": "stdio"}]
+
+
+def test_lifespan_logs_to_stderr_not_stdout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+    import sys
+
+    from pool_prices.observability import configure_logging
+
+    root = logging.getLogger()
+    saved = root.handlers[:], root.level
+    try:
+        configure_logging("INFO", json_format=True)
+        streams = [getattr(h, "stream", None) for h in root.handlers]
+    finally:
+        root.handlers[:] = saved[0]
+        root.setLevel(saved[1])
+
+    assert streams == [sys.stderr]
+
+
+# --- packaging ---
+
+
+@pytest.fixture
+def pyproject() -> Iterator[dict[str, Any]]:
+    yield tomllib.loads((ROOT / "pyproject.toml").read_text())
+
+
+def test_console_script_points_at_main(pyproject: dict[str, Any]) -> None:
+    assert pyproject["project"]["scripts"]["pool-prices-mcp"] == "pool_prices.mcp_server:main"
+
+
+def test_runtime_dependency_is_mcp_without_the_cli_extra(pyproject: dict[str, Any]) -> None:
+    runtime = [d for d in pyproject["project"]["dependencies"] if d.startswith("mcp")]
+    dev = [d for d in pyproject["dependency-groups"]["dev"] if d.startswith("mcp")]
+
+    assert runtime and all("[" not in d for d in runtime), runtime
+    assert any("[cli]" in d for d in dev), dev
+
+
+@pytest.mark.parametrize("tool", ["get_quote", "get_route"])
+async def test_unexpected_errors_are_logged_without_their_message(
+    lifecycle: Lifecycle,
+    provider: FakeProvider,
+    tool: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The MCP library logs unhandled tool exceptions with their text: that text can hold a key."""
+    import logging
+
+    provider.error = RuntimeError(f"POST https://rpc.example/v2/{SECRET} failed")
+
+    with caplog.at_level(logging.DEBUG):
+        async with Client(mcp_server.mcp) as client:
+            result = await client.call_tool(tool, quote_args())
+
+    assert result.is_error
+    assert SECRET not in caplog.text
+    # the tool itself turns the failure into a ToolError, logged by type only ...
+    ours = [r.getMessage() for r in caplog.records if r.name == "pool_prices.mcp_server"]
+    assert any("RuntimeError" in m for m in ours), ours
+    # ... so the MCP library never sees an unhandled exception (no NameError/UnboundLocalError)
+    assert "raised an unexpected exception" not in caplog.text
+
+
+def test_server_file_loads_the_way_mcp_dev_imports_it() -> None:
+    """`mcp dev` runs the file under a name missing from sys.modules.
+
+    A parametrized pydantic generic (such as `Context[Runtime, Any]`) evaluated at import time
+    then fails with KeyError, so tool parameters use the `ToolContext` alias instead. The check
+    runs in a fresh interpreter: in this one pydantic may already have the generic cached.
+    """
+    import subprocess
+    import sys
+
+    loader = (
+        "import importlib.util, sys\n"
+        "spec = importlib.util.spec_from_file_location('server_module', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(module)\n"
+        "print(module.mcp.name)\n"
+    )
+    path = ROOT / "src" / "pool_prices" / "mcp_server.py"
+
+    done = subprocess.run(
+        [sys.executable, "-c", loader, str(path)], capture_output=True, text=True, timeout=60
+    )
+
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == "pool-prices"

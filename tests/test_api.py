@@ -205,11 +205,11 @@ async def test_unknown_chain_is_passed_to_service_and_mapped_to_422(path: str) -
     async for c in client_for(provider):
         response = await c.get(path, params={**PARAMS, "chain_id": "56"})
 
-    assert response.status_code == 422
-    assert response.json() == {
-        "error": "unsupported_chain",
-        "detail": "chain 56 is not supported (supported: 1)",
-    }
+        assert response.status_code == 422
+        assert response.json() == {
+            "error": "unsupported_chain",
+            "detail": "chain 56 is not supported (supported: 1)",
+        }
     assert provider.calls[0][1] == 56
 
 
@@ -221,19 +221,19 @@ async def test_metrics_count_requests_by_route_template_and_status() -> None:
         await c.get("/no/such/page")
         text = (await c.get("/metrics")).text
 
-    # no chain registry in this app: every chain_id is "unknown"
-    samples = {
-        (x["path"], x["status"], x["chain"]): line
-        for x, line in zip(
-            series(text, "http_requests_total"),
-            [ln for ln in text.splitlines() if ln.startswith("http_requests_total{")],
-            strict=True,
-        )
-    }
-    assert samples[("/v1/quote", "200", "unknown")].endswith(" 1.0")
-    assert samples[("/v1/quote", "422", "unknown")].endswith(" 1.0")
-    assert ("unmatched", "404", "none") in samples
-    assert "http_request_duration_seconds_bucket" in text
+        # no chain registry in this app: every chain_id is "unknown"
+        samples = {
+            (x["path"], x["status"], x["chain"]): line
+            for x, line in zip(
+                series(text, "http_requests_total"),
+                [ln for ln in text.splitlines() if ln.startswith("http_requests_total{")],
+                strict=True,
+            )
+        }
+        assert samples[("/v1/quote", "200", "unknown")].endswith(" 1.0")
+        assert samples[("/v1/quote", "422", "unknown")].endswith(" 1.0")
+        assert ("unmatched", "404", "none") in samples
+        assert "http_request_duration_seconds_bucket" in text
 
 
 async def test_request_id_is_echoed_or_generated(client: httpx.AsyncClient) -> None:
@@ -272,24 +272,26 @@ async def test_chains_lists_configured_chains_in_config_order() -> None:
     async for c in client_with_chains(chain_registry(8453, 1, 42161)):
         response = await c.get("/v1/chains")
 
-    assert response.status_code == 200
-    assert response.json() == {"chains": [{"chain_id": 8453}, {"chain_id": 1}, {"chain_id": 42161}]}
+        assert response.status_code == 200
+        assert response.json() == {
+            "chains": [{"chain_id": 8453}, {"chain_id": 1}, {"chain_id": 42161}]
+        }
 
 
 async def test_chains_exposes_chain_id_only() -> None:
     async for c in client_with_chains(chain_registry(1)):
         response = await c.get("/v1/chains")
 
-    assert [set(item) for item in response.json()["chains"]] == [{"chain_id"}]
-    assert "rpc" not in response.text and "multicall" not in response.text
-    assert SECRET_RPC not in response.text
+        assert [set(item) for item in response.json()["chains"]] == [{"chain_id"}]
+        assert "rpc" not in response.text and "multicall" not in response.text
+        assert SECRET_RPC not in response.text
 
 
 async def test_chains_without_registry_is_empty_list() -> None:
     async for c in client_with_chains(None):
         response = await c.get("/v1/chains")
 
-    assert (response.status_code, response.json()) == (200, {"chains": []})
+        assert (response.status_code, response.json()) == (200, {"chains": []})
 
 
 async def test_chains_does_not_call_the_price_provider() -> None:
@@ -297,7 +299,7 @@ async def test_chains_does_not_call_the_price_provider() -> None:
     async for c in client_with_chains(chain_registry(1), provider):
         response = await c.get("/v1/chains")
 
-    assert response.status_code == 200
+        assert response.status_code == 200
     assert provider.calls == []
 
 
