@@ -15,7 +15,7 @@ from pool_prices.errors import (
     UnsupportedChainError,
     UnsupportedPairError,
 )
-from pool_prices.models import Pool, Route, Token
+from pool_prices.models import Pool, Route, Token, TokenWarning
 from pool_prices.observability import Metrics
 from pool_prices.service import PriceResult, Readiness, RouteResult
 
@@ -32,6 +32,7 @@ class FakeProvider:
         self.error = error
         self.ready_state = ready or Readiness(db=True, rpc={1: True})
         self.calls: list[tuple[str, int, str, str, int]] = []
+        self.warnings: tuple[TokenWarning, ...] = ()
 
     def _quote(self, amount_in: int):  # type: ignore[no-untyped-def]
         pool = Pool(address=PAIR, dex_id=1, tokens=(T_WETH, T_USDC), fee=3_000)
@@ -44,7 +45,12 @@ class FakeProvider:
         self.calls.append(("quote", chain_id, token_in, token_out, amount_in))
         if self.error is not None:
             raise self.error
-        return PriceResult(best=self._quote(amount_in), alternatives=(), block=19_000_000)
+        return PriceResult(
+            best=self._quote(amount_in),
+            alternatives=(),
+            block=19_000_000,
+            warnings=self.warnings,
+        )
 
     async def best_route(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
@@ -53,7 +59,9 @@ class FakeProvider:
         if self.error is not None:
             raise self.error
         route = Route(hops=(self._quote(amount_in),))
-        return RouteResult(best=route, alternatives=(route,), block=19_000_000)
+        return RouteResult(
+            best=route, alternatives=(route,), block=19_000_000, warnings=self.warnings
+        )
 
     async def ready(self) -> Readiness:
         return self.ready_state
@@ -105,6 +113,28 @@ async def test_route_returns_hops_and_totals_as_strings(client: httpx.AsyncClien
     assert best["amount_in"] == str(10**18) and isinstance(best["amount_out"], str)
     assert best["token_in"]["symbol"] == "WETH" and best["token_out"]["symbol"] == "USDC"
     assert len(best["hops"]) == 1 and len(response.json()["alternatives"]) == 1
+
+
+@pytest.mark.parametrize("path", ["/v1/quote", "/v1/route"])
+async def test_response_has_human_amounts_and_rate(client: httpx.AsyncClient, path: str) -> None:
+    best = (await client.get(path, params=PARAMS)).json()["best"]
+
+    assert best["amount_out"] == "1993006486"
+    assert best["amount_in_decimals"] == "1"
+    assert best["amount_out_decimals"] == best["rate"] == "1993.006486"
+
+
+@pytest.mark.parametrize("path", ["/v1/quote", "/v1/route"])
+async def test_response_carries_token_warnings(
+    client: httpx.AsyncClient, provider: FakeProvider, path: str
+) -> None:
+    assert (await client.get(path, params=PARAMS)).json()["warnings"] == []
+
+    provider.warnings = (TokenWarning(code="suspicious", address=USDC, message="a fake"),)
+
+    assert (await client.get(path, params=PARAMS)).json()["warnings"] == [
+        {"code": "suspicious", "address": USDC.lower(), "message": "a fake"}
+    ]
 
 
 @pytest.mark.parametrize("path", ["/v1/quote", "/v1/route"])

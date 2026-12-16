@@ -7,7 +7,7 @@ from pool_prices.chain.node_client import open_web3
 from pool_prices.chain.registry import ChainContext, ChainRegistry
 from pool_prices.config import MULTICALL_ADDRESS
 from pool_prices.dex.v2 import quote_from_reserves
-from pool_prices.models import Route
+from pool_prices.models import Route, TokenWarning
 from pool_prices.service import PriceResult, PriceService, Readiness, RouteResult
 from tests.fakechain import FakeChain, reserves_data
 from tests.test_cache import FakeClock
@@ -121,3 +121,25 @@ async def test_hundred_identical_requests_cause_one_rpc_call(chain: FakeChain) -
     assert len({id(r) for r in results}) == 1
     assert chain.rpc_calls == 1
     assert events.count("miss") == 1 and events.count("shared") == 99 and events.count("hit") == 1
+
+
+async def test_warnings_are_cached_with_the_result() -> None:
+    warning = TokenWarning(code="unlisted", address=USDC_ADDR, message="check the address")
+
+    class WithWarning(CountingInner):
+        async def best_quote(
+            self, chain_id: int, token_in: str, token_out: str, amount_in: int
+        ) -> PriceResult:
+            result = await super().best_quote(chain_id, token_in, token_out, amount_in)
+            return PriceResult(best=result.best, alternatives=(), warnings=(warning,))
+
+    inner = WithWarning()
+    svc = CachingPriceService(inner, ttl=3)
+
+    shared = await asyncio.gather(
+        *(svc.best_quote(1, WETH_ADDR, USDC_ADDR, 10**18) for _ in range(5))
+    )
+    cached = await svc.best_quote(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert all(r.warnings == (warning,) for r in [*shared, cached])
+    assert inner.quote_calls == 1

@@ -14,6 +14,7 @@ and every read for that request uses the same block.
 - RPC reads go out in batches through [Multicall3](https://www.multicall3.com/).
 - Pools, tokens and DEXes live in PostgreSQL; the database guarantees that a pool,
   its DEX and its tokens always belong to the same chain.
+- Token lists tell known tokens from unknown ones and likely fakes; quotes carry warnings.
 - The same quotes are available to Claude and other MCP clients through an
   [MCP server](#mcp-server).
 
@@ -36,6 +37,7 @@ with the same keys. See [`.env.example`](.env.example).
 | `REQUEST_TIMEOUT_SECONDS` | no | `10` | Default RPC timeout for chains that do not set their own |
 | `CACHE_TTL_SECONDS` | no | `3` | How long identical quote/route results are cached |
 | `INTERMEDIATES_TTL` | no | `60` | How long the list of intermediate tokens is cached (`0` disables) |
+| `TOKEN_LISTS` | no | `[]` | JSON array of token lists to sync, see [Token lists](#token-lists) |
 | `LOG_LEVEL` | no | `INFO` | Python log level |
 | `LOG_JSON` | no | `false` | One JSON object per log line |
 | `TEST_DATABASE_URL` | tests only | | Enables integration and end-to-end tests |
@@ -93,7 +95,7 @@ migrations to an existing one. The API serves Ethereum mainnet through a public 
 `CHAINS` is set in the environment. Load reference data with a seed, for example:
 
 ```bash
-docker compose exec -T db psql -U pool_prices pool_prices < sql/seeds/8453.sql
+docker compose exec -T db psql -U pool_prices pool_prices < sql/seeds/1.sql
 ```
 
 ## Running the image alone
@@ -138,7 +140,8 @@ python -m pool_prices.migrate mark 001 002    # record migrations that were appl
 | Table | Content |
 |---|---|
 | `dexes` | One row per DEX deployment: `protocol` (`uniswap_v2`, `uniswap_v3`, `uniswap_v4`), `chain_id`, factory, quoter, default fee (V2) |
-| `tokens` | `chain_id`, address, symbol, decimals, `is_intermediate` |
+| `tokens` | `chain_id`, address, symbol, name, decimals, `is_intermediate`, and the trust data: `listed_by`, `added_by`, `symbol_raw` |
+| `listed_tokens` | Entries of the synced token lists: `chain_id`, address, `source`, symbol, decimals, name |
 | `pools` | Pool address (V4: 32-byte pool id), DEX, fee, V4 `tick_spacing` and `hooks` |
 | `pool_tokens` | Tokens of each pool, in pool order |
 
@@ -147,6 +150,8 @@ Rules enforced by the database:
 - A pool's DEX and all its tokens are on the same chain (composite foreign keys).
   `chain_id` of `pools` and `pool_tokens` is filled automatically when omitted.
 - Addresses are stored lowercase.
+- Token symbols keep only `A-Z a-z 0-9 . + _ $ -`, at most 20 characters. `symbol_raw` keeps
+  the original.
 - A V2 DEX has a default fee, other protocols set the fee per pool.
 - V4 pools have `tick_spacing` and `hooks`, other pools have neither.
 
@@ -167,7 +172,48 @@ Two-hop routes go through tokens flagged as intermediate on the requested chain:
 UPDATE tokens SET is_intermediate = true WHERE chain_id = 8453 AND address = '0x...';
 ```
 
+Only listed tokens are used: a flagged token with an empty `listed_by` is ignored.
+
 The service picks the change up within `INTERMEDIATES_TTL` seconds, without a restart.
+
+### Token lists
+
+Anyone can deploy a token called USDC, so the database records which lists vouch for each
+token in `listed_by`. The lists are stored in `listed_tokens`, apart from `tokens`: a sync never
+adds tokens. When a token is inserted into `tokens`, the database looks its address up in
+`listed_tokens` and fills in `listed_by` and a missing name. An entry counts only when its
+decimals match the token's.
+
+The lists use the [Token Lists](https://tokenlists.org) format and are configured in
+`TOKEN_LISTS`, with `https` URLs only:
+
+```bash
+TOKEN_LISTS=[{"source": "uniswap", "url": "https://tokens.uniswap.org"}]
+```
+
+```bash
+python -m pool_prices.token_lists sync
+```
+
+The sync needs no RPC calls. It runs on demand, so schedule it (for example with cron) to keep
+the lists fresh. For every chain in `CHAINS` it:
+
+- replaces the entries of each list in `listed_tokens`;
+- updates `listed_by` of the tokens already in the database and fills in missing names;
+- leaves a chain unchanged when the list has shrunk by more than half since the last sync;
+- drops lists that are no longer configured and chains that are no longer served. `manual` is
+  reserved for tokens listed by hand, as in the seeds, and is never dropped.
+
+The `token_trust` view derives the trust of a token:
+
+| Trust | Meaning |
+|---|---|
+| listed | At least one list contains the token |
+| unlisted | No list contains it |
+| suspicious | Unlisted, and its symbol copies a token listed on the same chain (even one missing from `tokens`) or had characters removed |
+
+When upgrading a database from before migration `004`, run the sync before starting the
+service: intermediate tokens must be listed, so two-hop routes disappear until then.
 
 ## API
 
@@ -194,20 +240,32 @@ Best single-pool quote and the alternatives, ranked by `amount_out`.
     "token_out": {"chain_id": 1, "address": "0x...", "symbol": "USDC", "decimals": 6},
     "amount_in": "1000000000000000000",
     "amount_out": "1993006486",
-    "pool_liquidity_out": "4000000000000"
+    "pool_liquidity_out": "4000000000000",
+    "amount_in_decimals": "1",
+    "amount_out_decimals": "1993.006486",
+    "rate": "1993.006486"
   },
   "alternatives": [],
-  "block_number": 21000000
+  "block_number": 21000000,
+  "warnings": []
 }
 ```
+
+`amount_in_decimals` and `amount_out_decimals` are the same amounts in whole tokens, `rate` is
+the amount of `token_out` per one `token_in`.
+
+`warnings` has an item (`code`, `address`, `message`) for `token_in` or `token_out` when the
+token is not trusted: `suspicious` means it looks like a fake of a known token, `unlisted`
+means that no token list contains it.
 
 All quotes of one response are read at the same `block_number`.
 
 ### `GET /v1/route`
 
 Same parameters. Returns the best route, direct or through one intermediate token, and the
-alternatives. Each route has `token_in`, `token_out`, `amount_in`, `amount_out` and `hops`
-(a list of quotes); all hops are read at the same block.
+alternatives. Each route has `token_in`, `token_out`, `amount_in`, `amount_out`, the same
+human-readable fields as a quote, and `hops` (a list of quotes); all hops are read at the same
+block. `warnings` covers only the two ends of the route.
 
 ### `GET /v1/chains`
 
@@ -268,15 +326,21 @@ same settings, database and RPC clients as the HTTP API, and needs no HTTP serve
 | Tool | Arguments | Returns |
 |---|---|---|
 | `list_chains` | none | Configured chain ids, in `CHAINS` order |
-| `get_quote` | `chain_id`, `token_in`, `token_out`, `amount_in` | Same body as `GET /v1/quote` |
-| `get_route` | `chain_id`, `token_in`, `token_out`, `amount_in` | Same body as `GET /v1/route` |
+| `find_tokens` | `chain_id`, `query`, `include_suspicious`, `limit` | Tokens by symbol, start of a symbol or address, with their trust, and the number of hidden fakes |
+| `get_quote` | `chain_id`, `token_in`, `token_out`, `amount_in` or `amount_in_decimals` | Same body as `GET /v1/quote` |
+| `get_route` | `chain_id`, `token_in`, `token_out`, `amount_in` or `amount_in_decimals` | Same body as `GET /v1/route` |
 
-All tools are read-only. As in the HTTP API, `amount_in` and every amount in the result are
-integer strings in the token's smallest unit. Invalid arguments are rejected before any
-database or RPC call. Errors such as an unsupported chain or a pair without pools come back
-to the client as tool errors with the same message as the HTTP `detail`; any other failure
-is reported only as an internal error and logged by type, so RPC URLs with API keys never
-reach the client or the logs.
+All tools are read-only. `amount_in` is an integer string in the token's smallest unit, as in
+the HTTP API; `amount_in_decimals` is an amount in whole tokens, such as `"0.25"`. Pass exactly
+one of them. Quotes take addresses only, because a symbol can belong to several tokens.
+
+`find_tokens` puts listed tokens first. It leaves out suspicious tokens and only counts them in
+`hidden_suspicious`, unless `include_suspicious` is set or the query is their exact address.
+
+Malformed arguments are rejected before any database or RPC call. Errors such as an
+unsupported chain or a pair without pools come back to the client as tool errors with the same
+message as the HTTP `detail`; any other failure is reported only as an internal error and
+logged by type, so RPC URLs with API keys never reach the client or the logs.
 
 ### Connecting Claude Code
 
@@ -325,8 +389,8 @@ This starts the [MCP Inspector](https://github.com/modelcontextprotocol/inspecto
 browser. It needs the dev dependencies (`uv sync`) and Node.js, because the Inspector is
 fetched with `npx`. Run it from the project directory, so the local dotenv file with
 `DATABASE_URL` and `CHAINS` is picked up. In the Inspector, connect, open **Tools**, list
-them and call `list_chains`, then `get_quote` with `amount_in` as a string, for example
-`"1000000000000000000"` for 1 WETH.
+them and call `list_chains`, then `find_tokens` with `weth` and `usdc`, then `get_route` with
+the two addresses and `amount_in_decimals` set to `1`.
 
 `mcp dev` imports `mcp_server.py` by its file path, under a module name that is missing
 from `sys.modules`. A parametrized pydantic generic evaluated at import time, such as
@@ -363,13 +427,15 @@ in-process fake instead of real RPC nodes, so they need no network access.
 ```
 src/pool_prices/
   api.py               FastAPI app, lifespan, endpoints
-  mcp_server.py        MCP server: list_chains, get_quote, get_route
+  mcp_server.py        MCP server: list_chains, find_tokens, get_quote, get_route
   runtime.py           builds the quote provider for the API and the MCP server
   service.py           quote and route search, readiness
   caching_service.py   result cache with single-flight
   config.py            settings and CHAINS parsing
   db.py                PostgreSQL queries
   migrate.py           migration runner
+  token_lists.py       token list sync
+  units.py             conversion between whole tokens and smallest units
   observability.py     logging, metrics, request ids
   logsafe.py           error descriptions without URLs
   retry.py             retries with backoff for RPC calls

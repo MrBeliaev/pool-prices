@@ -69,6 +69,7 @@ async def test_runtime_wires_db_chains_service_and_cache(opened: Opened) -> None
 
     async with open_runtime(s) as runtime:
         assert runtime.chains is opened.registry
+        assert runtime.db is opened.db
         assert isinstance(runtime.provider, CachingPriceService)
         inner = runtime.provider._inner  # noqa: SLF001
         assert isinstance(inner, PriceService)

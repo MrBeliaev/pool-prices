@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 from pydantic_settings import SettingsError
 
-from pool_prices.config import MULTICALL_ADDRESS, ChainConfig, Settings
+from pool_prices.config import MULTICALL_ADDRESS, ChainConfig, Settings, TokenListSource
 
 DATABASE_URL = "postgresql://user:pass@localhost/db"
 MAINNET_RPC = "http://localhost:8545"
@@ -29,6 +29,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
             "MULTICALL_ADDRESS",
             "REQUEST_TIMEOUT_SECONDS",
             "INTERMEDIATES_TTL",
+            "TOKEN_LISTS",
         }:
             monkeypatch.delenv(key)
     monkeypatch.setenv("DATABASE_URL", DATABASE_URL)
@@ -283,3 +284,94 @@ def test_intermediates_ttl_zero_is_allowed_negative_is_not(
     monkeypatch.setenv("INTERMEDIATES_TTL", "-1")
     with pytest.raises(ValidationError):
         settings()
+
+
+# --- TOKEN_LISTS ---
+
+UNISWAP_LIST = {"source": "uniswap", "url": "https://tokens.uniswap.org"}
+
+
+def set_token_lists(monkeypatch: pytest.MonkeyPatch, lists: list[dict[str, Any]]) -> None:
+    set_chains(monkeypatch, [{"chain_id": 1, "rpc_url": MAINNET_RPC}])
+    monkeypatch.setenv("TOKEN_LISTS", json.dumps(lists))
+
+
+def test_token_lists_are_optional(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_chains(monkeypatch, [{"chain_id": 1, "rpc_url": MAINNET_RPC}])
+
+    assert settings().token_lists == []
+
+
+def test_token_lists_are_parsed_from_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    second = {"source": "coin_gecko-2", "url": "https://example.org/list.json"}
+    set_token_lists(monkeypatch, [UNISWAP_LIST, second])
+
+    lists = settings().token_lists
+
+    assert [item.source for item in lists] == ["uniswap", "coin_gecko-2"]
+    assert str(lists[0].url) == "https://tokens.uniswap.org/"
+
+
+def test_token_lists_must_be_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_chains(monkeypatch, [{"chain_id": 1, "rpc_url": MAINNET_RPC}])
+    monkeypatch.setenv("TOKEN_LISTS", '[{source: "uniswap", url: "https://tokens.uniswap.org"}]')
+
+    with pytest.raises(INVALID_CONFIG):
+        settings()
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://tokens.uniswap.org", "ftp://tokens.uniswap.org", "tokens.uniswap.org"],
+)
+def test_token_list_url_must_be_https(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    set_token_lists(monkeypatch, [{"source": "uniswap", "url": url}])
+
+    with pytest.raises(INVALID_CONFIG):
+        settings()
+
+
+@pytest.mark.parametrize("source", ["", "Uniswap", "uni swap", "-uniswap", "_x", "a" * 33, "ü"])
+def test_token_list_source_name_is_restricted(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    set_token_lists(monkeypatch, [{"source": source, "url": "https://tokens.uniswap.org"}])
+
+    with pytest.raises(INVALID_CONFIG):
+        settings()
+
+
+def test_token_list_rejects_unknown_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_token_lists(monkeypatch, [UNISWAP_LIST | {"chain_id": 1}])
+
+    with pytest.raises(INVALID_CONFIG):
+        settings()
+
+
+def test_duplicate_token_list_source_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    other_url = {"source": "uniswap", "url": "https://example.org/list.json"}
+    set_token_lists(monkeypatch, [UNISWAP_LIST, other_url])
+
+    with pytest.raises(INVALID_CONFIG, match="duplicate source"):
+        settings()
+
+
+def test_manual_source_is_reserved_for_seeds(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_token_lists(monkeypatch, [{"source": "manual", "url": "https://example.org/list.json"}])
+
+    with pytest.raises(INVALID_CONFIG, match="reserved"):
+        settings()
+
+
+def test_token_list_source_is_immutable() -> None:
+    source = TokenListSource.model_validate(UNISWAP_LIST)
+
+    with pytest.raises(ValidationError):
+        source.source = "other"  # type: ignore[misc]
+
+
+def test_dotenv_file_is_not_read_by_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """conftest.no_dotenv: a broken developer .env must not break the test suite."""
+    set_chains(monkeypatch, [{"chain_id": 1, "rpc_url": MAINNET_RPC}])
+    (tmp_path / ".env").write_text("TOKEN_LISTS=[{not json}]\n")
+    monkeypatch.chdir(tmp_path)
+
+    assert Settings().token_lists == []

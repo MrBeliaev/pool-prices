@@ -242,3 +242,54 @@ def test_route_exposes_ends_and_validates_chain() -> None:
         Route(hops=(first, _hop(b, c, 49, 7, 4)))
     with pytest.raises(ValidationError):
         Route(hops=())
+
+
+# Human-readable amounts
+
+
+def test_quote_shows_amounts_in_token_units_and_rate(weth: Token, usdc: Token) -> None:
+    quote = _quote(weth, usdc, amount_in=10**18, amount_out=1_474_104_543)
+
+    assert quote.amount_in_decimals == "1"
+    assert quote.amount_out_decimals == "1474.104543"
+    assert quote.rate == "1474.104543"
+
+
+def test_human_amounts_are_in_json_next_to_raw_amounts(weth: Token, usdc: Token) -> None:
+    quote = _quote(weth, usdc, amount_in=15 * 10**17, amount_out=4_500_000_000)
+
+    data = json.loads(quote.model_dump_json())
+
+    assert data["amount_in"] == "1500000000000000000"
+    assert data["amount_in_decimals"] == "1.5"
+    assert data["amount_out_decimals"] == "4500"
+    assert data["rate"] == "3000"
+
+
+def test_human_amounts_are_documented_as_strings_in_serialization_schema() -> None:
+    properties = Quote.model_json_schema(mode="serialization")["properties"]
+
+    for name in ("amount_in_decimals", "amount_out_decimals", "rate"):
+        assert properties[name]["type"] == "string", name
+        assert properties[name]["readOnly"] is True, name
+
+
+def test_human_amounts_are_not_accepted_as_input(weth: Token, usdc: Token) -> None:
+    quote = _quote(weth, usdc)
+
+    again = Quote.model_validate(quote.model_dump())
+
+    assert again == quote
+
+
+def test_route_shows_amounts_of_its_ends() -> None:
+    a, b = _tokens()  # 18 and 6 decimals
+    c = Token(chain_id=1, address="0x" + "4" * 40, symbol="CCC", decimals=8)
+    route = Route(hops=(_hop(a, b, 2 * 10**18, 5_000_000, 1), _hop(b, c, 5_000_000, 25 * 10**6, 2)))
+
+    data = route.model_dump()
+
+    assert data["amount_in_decimals"] == "2"
+    assert data["amount_out_decimals"] == "0.25"
+    assert data["rate"] == "0.125"
+    assert data["hops"][1]["rate"] == "0.05"

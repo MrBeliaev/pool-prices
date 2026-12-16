@@ -1,4 +1,4 @@
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -7,8 +7,11 @@ from pydantic import (
     Field,
     PlainSerializer,
     WithJsonSchema,
+    computed_field,
     model_validator,
 )
+
+from pool_prices.units import format_rate, format_units
 
 # EVM address 0x + 40 hex-symbols
 ADDRESS_PATTERN = r"^0x[0-9a-fA-F]{40}$"
@@ -98,7 +101,37 @@ class Pool(BaseModel):
         return token_in != token_out and token_in in self.tokens and token_out in self.tokens
 
 
-class Quote(BaseModel):
+class HumanAmounts:
+    if TYPE_CHECKING:  # provided by fields (Quote) or properties (Route)
+
+        @property
+        def token_in(self) -> Token: ...
+        @property
+        def token_out(self) -> Token: ...
+        @property
+        def amount_in(self) -> int: ...
+        @property
+        def amount_out(self) -> int: ...
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def amount_in_decimals(self) -> str:
+        return format_units(self.amount_in, self.token_in.decimals)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def amount_out_decimals(self) -> str:
+        return format_units(self.amount_out, self.token_out.decimals)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def rate(self) -> str:
+        return format_rate(
+            self.amount_in, self.token_in.decimals, self.amount_out, self.token_out.decimals
+        )
+
+
+class Quote(HumanAmounts, BaseModel):
     model_config = ConfigDict(frozen=True)
 
     pool: Pool
@@ -109,7 +142,7 @@ class Quote(BaseModel):
     pool_liquidity_out: Uint256
 
 
-class Route(BaseModel):
+class Route(HumanAmounts, BaseModel):
     model_config = ConfigDict(frozen=True)
     hops: tuple[Quote, ...] = Field(min_length=1, max_length=3)
 
@@ -119,9 +152,7 @@ class Route(BaseModel):
             if previous.token_out != current.token_in:
                 raise ValueError("route hops must share tokens: hop out != next hop in")
             if previous.amount_out != current.amount_in:
-                raise ValueError(
-                    "route hops must pass the whole amount to the next hopget_quotes_at_block"
-                )
+                raise ValueError("route hops must pass the whole amount to the next hop")
         return self
 
     @property
@@ -139,3 +170,31 @@ class Route(BaseModel):
     @property
     def amount_out(self) -> int:
         return self.hops[-1].amount_out
+
+
+class TokenMatch(Token):
+    listed: bool
+    listed_by: tuple[str, ...]
+    suspicious: bool
+
+
+class TokenSearch(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    tokens: tuple[TokenMatch, ...]
+    hidden_suspicious: int = Field(ge=0)
+
+
+class TokenTrust(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    listed: bool
+    suspicious: bool
+
+
+class TokenWarning(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    code: Literal["suspicious", "unlisted"]
+    address: Address
+    message: str

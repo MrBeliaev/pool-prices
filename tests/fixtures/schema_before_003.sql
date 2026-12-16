@@ -1,4 +1,3 @@
--- Active: 1761581485264@@127.0.0.1@5432@pool_prices
 CREATE TABLE IF NOT EXISTS dexes (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,

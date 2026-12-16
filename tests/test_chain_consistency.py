@@ -2,8 +2,6 @@
 
 import os
 import re
-import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +9,7 @@ import asyncpg
 import pytest
 
 from pool_prices.db import DB
+from tests.conftest import Connect
 
 DSN = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(DSN is None, reason="TEST_DATABASE_URL is not set")
@@ -19,6 +18,7 @@ ROOT = Path(__file__).parent.parent
 SCHEMA_SQL = (ROOT / "sql" / "schema.sql").read_text()
 SCHEMA_BEFORE_003_SQL = (Path(__file__).parent / "fixtures" / "schema_before_003.sql").read_text()
 MIGRATION_003_SQL = (ROOT / "sql" / "migrations" / "003_chain_consistency.sql").read_text()
+MIGRATION_004_SQL = (ROOT / "sql" / "migrations" / "004_token_trust.sql").read_text()
 SEEDS_DIR = ROOT / "sql" / "seeds"
 
 BASE = 8453
@@ -28,32 +28,6 @@ BASE_WETH = "0x" + "2" * 40
 BASE_USDC = "0x" + "1" * 40
 MAINNET_PAIR = "0x" + "a" * 40
 BASE_PAIR = "0x" + "b" * 40
-
-Connect = Callable[[str], Awaitable[asyncpg.Connection]]
-
-
-@pytest.fixture
-async def connect() -> AsyncIterator[Connect]:
-    """Opens connections to fresh throwaway schemas, each initialised with the given SQL."""
-    assert DSN is not None
-    admin = await asyncpg.connect(DSN)
-    created: list[tuple[str, asyncpg.Connection]] = []
-
-    async def open_schema(sql: str) -> asyncpg.Connection:
-        schema = f"pp_chain_{uuid.uuid4().hex[:8]}"
-        await admin.execute(f'CREATE SCHEMA "{schema}"')
-        conn = await asyncpg.connect(DSN, server_settings={"search_path": schema})
-        created.append((schema, conn))
-        await conn.execute(sql)
-        return conn
-
-    try:
-        yield open_schema
-    finally:
-        for schema, conn in created:
-            await conn.close()
-            await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
-        await admin.close()
 
 
 @pytest.fixture
@@ -411,15 +385,32 @@ def _normalize_default(default: str | None) -> str | None:
     return re.sub(r"nextval\('[^']*?(\w+_seq)'", r"nextval('\1'", default) if default else None
 
 
-async def test_migration_003_brings_old_schema_to_schema_sql(
+FUNCTIONS_SQL = """
+    SELECT proname::text, prosrc, provolatile FROM pg_proc
+    WHERE pronamespace = current_schema()::regnamespace
+    ORDER BY proname
+"""
+VIEWS_SQL = """
+    SELECT viewname::text, definition FROM pg_views
+    WHERE schemaname = current_schema()
+    ORDER BY viewname
+"""
+
+
+async def test_migrations_bring_old_schema_to_schema_sql(
     old: asyncpg.Connection, new: asyncpg.Connection
 ) -> None:
+    """schema_before_003 + every later migration == schema.sql."""
     await apply_migration_003(old)
+    async with old.transaction():
+        await old.execute(MIGRATION_004_SQL)
 
     migrated, fresh = await structure(old), await structure(new)
 
     for part in ("columns", "constraints", "triggers", "indexes"):
         assert migrated[part] == fresh[part], part
+    for sql in (FUNCTIONS_SQL, VIEWS_SQL):
+        assert await old.fetch(sql) == await new.fetch(sql)
 
 
 # --- seeds ---

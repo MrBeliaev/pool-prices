@@ -29,10 +29,29 @@ CREATE TABLE IF NOT EXISTS tokens (
     symbol TEXT NOT NULL,
     decimals SMALLINT NOT NULL CHECK (decimals BETWEEN 0 AND 36),
     is_intermediate BOOLEAN NOT NULL DEFAULT false,
+    listed_by TEXT[] NOT NULL DEFAULT '{}',
+    added_by TEXT,
+    symbol_raw TEXT NOT NULL,
+    name TEXT,
     UNIQUE (chain_id, address),
     UNIQUE (id, chain_id),
-    CONSTRAINT tokens_address_lowercase CHECK (address = lower(address))
+    CONSTRAINT tokens_address_lowercase CHECK (address = lower(address)),
+    CONSTRAINT tokens_symbol_safe CHECK (symbol ~ '^[A-Za-z0-9.+_$-]{1,20}$'),
+    CONSTRAINT tokens_name_length CHECK (char_length(name) BETWEEN 1 AND 128)
 );
+
+CREATE TABLE IF NOT EXISTS listed_tokens (
+    chain_id BIGINT NOT NULL CHECK (chain_id > 0),
+    address TEXT NOT NULL CHECK (address = lower(address)),
+    source TEXT NOT NULL CHECK (source <> 'manual'),
+    symbol TEXT NOT NULL,
+    decimals SMALLINT NOT NULL CHECK (decimals BETWEEN 0 AND 36),
+    name TEXT CHECK (char_length(name) BETWEEN 1 AND 128),
+    PRIMARY KEY (chain_id, address, source)
+);
+
+CREATE INDEX IF NOT EXISTS listed_tokens_symbol_idx
+    ON listed_tokens (chain_id, lower(symbol));
 
 CREATE TABLE IF NOT EXISTS pools (
     id SERIAL PRIMARY KEY,
@@ -107,3 +126,85 @@ DROP TRIGGER IF EXISTS pool_tokens_fill_chain ON pool_tokens;
 
 CREATE TRIGGER pool_tokens_fill_chain BEFORE INSERT ON pool_tokens
     FOR EACH ROW EXECUTE FUNCTION pool_tokens_fill_chain();
+
+CREATE INDEX IF NOT EXISTS tokens_chain_symbol_idx
+    ON tokens (chain_id, lower(symbol) text_pattern_ops);
+
+CREATE INDEX IF NOT EXISTS tokens_listed_symbol_idx
+    ON tokens (chain_id, lower(symbol)) WHERE listed_by <> '{}';
+
+CREATE OR REPLACE FUNCTION safe_token_symbol(raw TEXT) RETURNS TEXT AS $$
+    SELECT coalesce(
+        nullif(left(regexp_replace(raw, '[^A-Za-z0-9.+_$-]', '', 'g'), 20), ''),
+        'UNKNOWN'
+    );
+$$ LANGUAGE sql IMMUTABLE;
+
+CREATE OR REPLACE FUNCTION tokens_normalize_symbol() RETURNS trigger AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        NEW.symbol_raw := coalesce(NEW.symbol_raw, NEW.symbol);
+    ELSIF NEW.symbol IS DISTINCT FROM OLD.symbol THEN
+        NEW.symbol_raw := NEW.symbol;
+    END IF;
+    NEW.symbol := safe_token_symbol(NEW.symbol_raw);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS tokens_normalize_symbol ON tokens;
+
+CREATE TRIGGER tokens_normalize_symbol BEFORE INSERT OR UPDATE OF symbol ON tokens
+    FOR EACH ROW EXECUTE FUNCTION tokens_normalize_symbol();
+
+CREATE OR REPLACE FUNCTION tokens_fill_listing() RETURNS trigger AS $$
+BEGIN
+    NEW.listed_by := NEW.listed_by || ARRAY(
+        SELECT l.source FROM listed_tokens l
+        WHERE l.chain_id = NEW.chain_id
+          AND l.address = NEW.address
+          AND l.decimals = NEW.decimals
+          AND l.source <> ALL (NEW.listed_by)
+        ORDER BY l.source
+    );
+    IF NEW.name IS NULL THEN
+        SELECT l.name INTO NEW.name FROM listed_tokens l
+        WHERE l.chain_id = NEW.chain_id
+          AND l.address = NEW.address
+          AND l.decimals = NEW.decimals
+          AND l.name IS NOT NULL
+        ORDER BY l.source
+        LIMIT 1;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS tokens_fill_listing ON tokens;
+
+CREATE TRIGGER tokens_fill_listing BEFORE INSERT ON tokens
+    FOR EACH ROW EXECUTE FUNCTION tokens_fill_listing();
+
+CREATE OR REPLACE VIEW token_trust AS
+SELECT
+    t.chain_id,
+    t.address,
+    t.listed_by,
+    t.listed_by <> '{}' AS listed,
+    (t.listed_by = '{}' AND (
+        t.symbol_raw <> t.symbol
+        OR EXISTS (
+            SELECT 1 FROM tokens x
+            WHERE x.chain_id = t.chain_id
+              AND x.listed_by <> '{}'
+              AND lower(x.symbol) = lower(t.symbol)
+              AND x.address <> t.address
+        )
+        OR EXISTS (
+            SELECT 1 FROM listed_tokens l
+            WHERE l.chain_id = t.chain_id
+              AND lower(l.symbol) = lower(t.symbol)
+              AND l.address <> t.address
+        )
+    )) AS suspicious
+FROM tokens t;
