@@ -17,6 +17,8 @@ and every read for that request uses the same block.
 - Token lists tell known tokens from unknown ones and likely fakes; quotes carry warnings.
 - The same quotes are available to Claude and other MCP clients through an
   [MCP server](#mcp-server).
+- A [console assistant](#console-assistant) answers price questions in plain language with the
+  tools of that server.
 
 ## Requirements
 
@@ -398,6 +400,48 @@ from `sys.modules`. A parametrized pydantic generic evaluated at import time, su
 therefore use the `ToolContext` alias, which is parametrized for mypy only; keep using it in
 new tools. A test loads the file the same way and fails if this breaks.
 
+## Console assistant
+
+`pool-prices-assistant` answers questions about prices in the terminal. It starts the MCP
+server as a child process, takes the tools and instructions from it, and runs the loop
+model -> tools -> model on the [Claude API](https://platform.claude.com/docs). Requests to the
+API are billed to the owner of the key.
+
+```bash
+export ANTHROPIC_API_KEY=...
+uv run pool-prices-assistant
+```
+
+```
+> how much USDC for 1 WETH on mainnet?
+  find_tokens(chain_id=1, query=WETH) -> 1 token, 0 hidden
+  find_tokens(chain_id=1, query=USDC) -> 1 token, 0 hidden
+  get_route(chain_id=1, token_in=0xc02a...6cc2, ...) -> 1 WETH = 1993.006486 USDC
+1 WETH is 1993.006486 USDC.
+  [3 steps, 9120 tokens in, 310 out]
+```
+
+Questions share one history, so "and on Base?" works. `/reset` clears it; `/exit`, an empty
+line, Ctrl+D or Ctrl+C quits and stops the server.
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `ANTHROPIC_API_KEY` | yes | | Claude API key; never logged and not passed to the MCP server |
+| `ASSISTANT_MODEL` | no | `claude-sonnet-5-5` | Model id |
+| `ASSISTANT_MAX_TOKENS` | no | `16000` | Token limit of one model response, thinking included (at most 21000) |
+| `ASSISTANT_MAX_STEPS` | no | `10` | Model requests per question |
+| `ASSISTANT_MAX_TOOL_RESULT_CHARS` | no | `20000` | Longer tool results lose their middle part before they go to the model |
+| `ASSISTANT_TOOL_TIMEOUT_SECONDS` | no | `60` | Time limit of every request to the MCP server |
+
+The server also needs the [settings of the service](#configuration). The assistant reads them
+from the environment or the local dotenv file and passes them on explicitly.
+
+- The server's logs are hidden; `--verbose` shows them on stderr.
+- A tool error goes to the model with its text. If the call itself fails (server gone,
+  timeout), the model learns only that it failed, and the details go to the log.
+- A question that ends without a usable answer (API error, step limit, refusal) is removed
+  from the history.
+
 ## Development
 
 ```bash
@@ -419,8 +463,8 @@ export TEST_DATABASE_URL=postgres://user:password@localhost:5432/pool_prices_tes
 uv run pytest
 ```
 
-pytest skips those tests when `TEST_DATABASE_URL` is not set. The tests talk to an
-in-process fake instead of real RPC nodes, so they need no network access.
+pytest skips those tests when `TEST_DATABASE_URL` is not set. The tests talk to in-process
+fakes instead of real RPC nodes and the Claude API, so they need no network access and no key.
 
 ### Layout
 
@@ -428,6 +472,7 @@ in-process fake instead of real RPC nodes, so they need no network access.
 src/pool_prices/
   api.py               FastAPI app, lifespan, endpoints
   mcp_server.py        MCP server: list_chains, find_tokens, get_quote, get_route
+  assistant/           console assistant: MCP session, tool adapter, agent loop, CLI
   runtime.py           builds the quote provider for the API and the MCP server
   service.py           quote and route search, readiness
   caching_service.py   result cache with single-flight
