@@ -195,7 +195,7 @@ OTHER_CHAIN_TOKEN = "0x" + "0" * 38 + "cc"
 
 async def _flag(db: DB, chain_id: int, *addresses: str) -> None:
     await db._pool.execute(  # type: ignore[attr-defined]
-        "UPDATE tokens SET is_intermediate = true"
+        "UPDATE tokens SET is_intermediate = true, listed_by = '{manual}'"
         " WHERE chain_id = $1 AND address = ANY($2::text[])",
         chain_id,
         list(addresses),
@@ -212,6 +212,15 @@ async def test_only_flagged_tokens_are_returned_in_id_order(db: DB) -> None:
     assert await db.get_intermediates(1) == [WETH, DAI]
 
 
+async def test_unlisted_tokens_are_never_intermediates(db: DB) -> None:
+    await _flag(db, 1, WETH, DAI)
+    await db._pool.execute(  # type: ignore[attr-defined]
+        "UPDATE tokens SET listed_by = '{}' WHERE address = $1", DAI
+    )
+
+    assert await db.get_intermediates(1) == [WETH]
+
+
 async def test_unflagging_removes_token_from_intermediates(db: DB) -> None:
     await _flag(db, 1, WETH, DAI)
     await db._pool.execute(  # type: ignore[attr-defined]
@@ -223,8 +232,9 @@ async def test_unflagging_removes_token_from_intermediates(db: DB) -> None:
 
 async def test_intermediates_of_other_chain_are_not_returned(db: DB) -> None:
     await db._pool.execute(  # type: ignore[attr-defined]
-        """INSERT INTO tokens (id, chain_id, address, symbol, decimals, is_intermediate)
-           VALUES (100, 10, $1, 'WETH', 18, true), (101, 10, $2, 'OTHER', 18, true)""",
+        """INSERT INTO tokens (id, chain_id, address, symbol, decimals, is_intermediate, listed_by)
+           VALUES (100, 10, $1, 'WETH', 18, true, '{manual}'),
+                  (101, 10, $2, 'OTHER', 18, true, '{manual}')""",
         WETH,
         OTHER_CHAIN_TOKEN,
     )
@@ -253,6 +263,7 @@ async def test_is_intermediate_cannot_be_null(db: DB) -> None:
 
 
 async def test_migration_002_flags_mainnet_tokens_and_is_idempotent(db: DB) -> None:
+    await db._pool.execute("UPDATE tokens SET listed_by = '{manual}'")  # type: ignore[attr-defined]
     await db._pool.execute(MIGRATION_002_SQL)  # type: ignore[attr-defined]
     await db._pool.execute(MIGRATION_002_SQL)  # type: ignore[attr-defined]
 

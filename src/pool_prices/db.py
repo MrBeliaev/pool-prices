@@ -5,7 +5,7 @@ from typing import Any, Protocol
 
 import asyncpg
 
-from pool_prices.models import Dex, Pool
+from pool_prices.models import Dex, Pool, Token, TokenMatch, TokenSearch, TokenTrust
 
 GET_DEXES_SQL = """
     SELECT id, name, protocol, chain_id, factory_address, quoter_address, fee
@@ -48,8 +48,46 @@ FIND_POOLS_SQL = """
 
 GET_INTERMEDIATES_SQL = """
     SELECT address FROM tokens
-    WHERE chain_id = $1 AND is_intermediate
+    WHERE chain_id = $1 AND is_intermediate AND listed_by <> '{}'
     ORDER BY id
+"""
+
+GET_TOKEN_SQL = """
+    SELECT chain_id, address, symbol, decimals
+    FROM tokens
+    WHERE chain_id = $1 AND address = $2
+"""
+
+GET_TRUST_SQL = """
+    SELECT address, listed, suspicious
+    FROM token_trust
+    WHERE chain_id = $1 AND address = ANY($2::text[])
+"""
+
+FIND_TOKENS_SQL = """
+    SELECT t.chain_id, t.address, t.symbol, t.decimals, tt.listed, tt.listed_by, tt.suspicious
+    FROM tokens t
+    JOIN token_trust tt ON tt.chain_id = t.chain_id AND tt.address = t.address
+    WHERE t.chain_id = $1
+      AND (t.address = $2 OR lower(t.symbol) LIKE $3)
+      AND ($4 OR t.address = $2 OR NOT tt.suspicious)
+    ORDER BY
+        tt.listed DESC,
+        lower(t.symbol) = $2 DESC,
+        t.is_intermediate DESC,
+        lower(t.symbol),
+        t.address
+    LIMIT $5
+"""
+
+COUNT_HIDDEN_SQL = """
+    SELECT count(*) AS hidden
+    FROM tokens t
+    JOIN token_trust tt ON tt.chain_id = t.chain_id AND tt.address = t.address
+    WHERE t.chain_id = $1
+      AND lower(t.symbol) LIKE $3
+      AND t.address <> $2
+      AND tt.suspicious
 """
 
 
@@ -78,6 +116,11 @@ def pool_from_row(row: Row) -> Pool:
     return Pool.model_validate(data)
 
 
+def like_prefix(text: str) -> str:
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped}%"
+
+
 class DB:
     def __init__(self, pool: SupportsQueries) -> None:
         self._pool = pool
@@ -99,6 +142,36 @@ class DB:
     async def get_intermediates(self, chain_id: int) -> list[str]:
         rows = await self._pool.fetch(GET_INTERMEDIATES_SQL, chain_id)
         return [row["address"].lower() for row in rows]
+
+    async def get_token(self, chain_id: int, address: str) -> Token | None:
+        row = await self._pool.fetchrow(GET_TOKEN_SQL, chain_id, address.lower())
+        return None if row is None else Token.model_validate(dict(row))
+
+    async def get_trust(self, chain_id: int, addresses: Sequence[str]) -> dict[str, TokenTrust]:
+        rows = await self._pool.fetch(GET_TRUST_SQL, chain_id, [a.lower() for a in addresses])
+        return {
+            row["address"]: TokenTrust(listed=row["listed"], suspicious=row["suspicious"])
+            for row in rows
+        }
+
+    async def find_tokens(
+        self, chain_id: int, query: str, *, limit: int = 10, include_suspicious: bool = False
+    ) -> TokenSearch:
+        needle = query.strip().lower()
+        if not needle:
+            return TokenSearch(tokens=(), hidden_suspicious=0)
+        pattern = like_prefix(needle)
+        rows = await self._pool.fetch(
+            FIND_TOKENS_SQL, chain_id, needle, pattern, include_suspicious, limit
+        )
+        hidden = 0
+        if not include_suspicious:
+            row = await self._pool.fetchrow(COUNT_HIDDEN_SQL, chain_id, needle, pattern)
+            hidden = 0 if row is None else row["hidden"]
+        return TokenSearch(
+            tokens=tuple(TokenMatch.model_validate(dict(row)) for row in rows),
+            hidden_suspicious=hidden,
+        )
 
 
 @asynccontextmanager

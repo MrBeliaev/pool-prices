@@ -6,10 +6,12 @@ INSERT INTO dexes (name, protocol, chain_id, factory_address, quoter_address, fe
     ('Uniswap V4', 'uniswap_v4', 8453, '0x498581ff718922c3f8e6a244956af099b2652b2b', '0xe1a6c5803e3c44368b171bd680c7d32dfc92ca47', NULL)
 ON CONFLICT (chain_id, factory_address) DO NOTHING;
 
-INSERT INTO tokens (chain_id, address, symbol, decimals, is_intermediate) VALUES
-    (8453, '0x4200000000000000000000000000000000000006', 'WETH', 18, true),
-    (8453, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', 'USDC', 6,  true)
-ON CONFLICT (chain_id, address) DO UPDATE SET is_intermediate = EXCLUDED.is_intermediate;
+INSERT INTO tokens (chain_id, address, symbol, decimals, is_intermediate, name) VALUES
+    (8453, '0x4200000000000000000000000000000000000006', 'WETH', 18, true, 'Wrapped Ether'),
+    (8453, '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913', 'USDC', 6,  true, 'USD Coin')
+ON CONFLICT (chain_id, address) DO UPDATE SET
+    is_intermediate = EXCLUDED.is_intermediate,
+    name = coalesce(tokens.name, EXCLUDED.name);
 
 INSERT INTO pools (dex_id, address, fee)
 SELECT d.id, v.address, v.fee
@@ -31,3 +33,11 @@ FROM (VALUES
 JOIN pools p  ON p.chain_id = 8453 AND p.address = v.pool
 JOIN tokens t ON t.chain_id = 8453 AND t.address = v.token
 ON CONFLICT DO NOTHING;
+
+UPDATE tokens SET listed_by = array_append(listed_by, 'manual')
+WHERE chain_id = 8453
+  AND address IN (
+    '0x4200000000000000000000000000000000000006',  -- WETH
+    '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'   -- USDC
+  )
+  AND NOT ('manual' = ANY(listed_by));

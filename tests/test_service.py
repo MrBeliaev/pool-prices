@@ -17,7 +17,7 @@ from pool_prices.errors import (
     UnsupportedChainError,
     UnsupportedPairError,
 )
-from pool_prices.models import Dex, DexProtocol, Pool, Quote, Token
+from pool_prices.models import Dex, DexProtocol, Pool, Quote, Token, TokenTrust
 from pool_prices.service import (
     QUOTERS,
     BlockSource,
@@ -82,6 +82,8 @@ class FakeDb:
         self.find_calls: list[tuple[int, str, str]] = []
         self.intermediate_calls: list[int] = []
         self.dex_calls: list[list[int]] = []
+        self.trust: dict[str, TokenTrust | None] = {}
+        self.trust_calls: list[tuple[int, list[str]]] = []
         self.intermediates_error: Exception | None = None
         self.ping_error: Exception | None = None
         self.ping_delay = 0.0
@@ -92,6 +94,13 @@ class FakeDb:
             raise self.intermediates_error
         # mirrors DB.get_intermediates: addresses are lowercase
         return [a.lower() for a in self.intermediates.get(chain_id, [])]
+
+    async def get_trust(self, chain_id: int, addresses: Sequence[str]) -> dict[str, TokenTrust]:
+        """Tokens are listed unless `trust` says otherwise; None means no row in the DB."""
+        self.trust_calls.append((chain_id, list(addresses)))
+        listed = TokenTrust(listed=True, suspicious=False)
+        found = {a: self.trust.get(a, listed) for a in addresses}
+        return {a: trust for a, trust in found.items() if trust is not None}
 
     async def find_pools(self, chain_id: int, token_a: str, token_b: str) -> list[Pool]:
         """Mirrors DB.find_pools: matches tokens of the requested chain only."""
@@ -1191,3 +1200,66 @@ async def test_scope_does_not_leak_after_the_request(rpc_labels: list[str]) -> N
     stats.record_rpc_call()
 
     assert rpc_labels == [str(BASE), "unknown"]
+
+
+# --- warnings about token_in and token_out ---
+
+SUSPICIOUS = TokenTrust(listed=False, suspicious=True)
+UNLISTED = TokenTrust(listed=False, suspicious=False)
+
+
+def trust_world(**trust: TokenTrust | None) -> tuple[FakeDb, PriceService]:
+    pools, dexes, reserves = route_world()
+    db = FakeDb(pools, dexes, {1: [DAI_ADDR]})
+    tokens = {"weth": WETH, "usdc": USDC, "dai": DAI}
+    db.trust = {tokens[name].address: value for name, value in trust.items()}
+    return db, routing_service(db, reserves)
+
+
+async def test_listed_tokens_give_no_warnings() -> None:
+    _, svc = trust_world()
+
+    quote = await svc.best_quote(1, WETH_ADDR, USDC_ADDR, 10**18)
+    route = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert quote.warnings == route.warnings == ()
+
+
+@pytest.mark.parametrize("method", ["best_quote", "best_route"])
+async def test_suspicious_token_out_gives_one_strong_warning(method: str) -> None:
+    _, svc = trust_world(usdc=SUSPICIOUS)
+
+    result = await getattr(svc, method)(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert [(w.code, w.address) for w in result.warnings] == [("suspicious", USDC.address)]
+    message = result.warnings[0].message
+    assert "USDC" in message and "fake" in message and "Do not rely on this price" in message
+
+
+@pytest.mark.parametrize("trust", [UNLISTED, None], ids=["unlisted", "no-row"])
+@pytest.mark.parametrize("method", ["best_quote", "best_route"])
+async def test_unlisted_token_gives_one_mild_warning(method: str, trust: TokenTrust | None) -> None:
+    _, svc = trust_world(usdc=trust)
+
+    result = await getattr(svc, method)(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert [(w.code, w.address) for w in result.warnings] == [("unlisted", USDC.address)]
+    assert "fake" not in result.warnings[0].message
+
+
+async def test_warnings_follow_the_order_token_in_then_token_out() -> None:
+    _, svc = trust_world(weth=UNLISTED, usdc=SUSPICIOUS)
+
+    result = await svc.best_quote(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert [w.code for w in result.warnings] == ["unlisted", "suspicious"]
+
+
+async def test_trust_is_read_once_per_route_and_only_for_its_ends() -> None:
+    db, svc = trust_world(dai=SUSPICIOUS)
+
+    result = await svc.best_route(1, WETH_ADDR, USDC_ADDR, 10**18)
+
+    assert len(result.best.hops) == 2
+    assert result.warnings == ()
+    assert db.trust_calls == [(1, [WETH.address, USDC.address])]

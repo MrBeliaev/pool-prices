@@ -45,6 +45,11 @@ def test_readme_documents_configuration_and_operations() -> None:
         "/ready",
         "/metrics",
         "is_intermediate",
+        "TOKEN_LISTS",
+        "pool_prices.token_lists sync",
+        "find_tokens",
+        "amount_in_decimals",
+        "warnings",
     ):
         assert topic in readme, topic
 

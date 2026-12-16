@@ -22,14 +22,14 @@ from pool_prices.errors import (
     UnsupportedChainError,
     UnsupportedPairError,
 )
-from pool_prices.models import Route
+from pool_prices.models import Route, Token, TokenMatch, TokenSearch, TokenWarning
 from pool_prices.runtime import Runtime
 from pool_prices.service import PriceResult, RouteResult
 from tests.test_service import DAI, RICH, USDC, USDC_ADDR, WETH, WETH_ADDR, make_pool
 
 ROOT = Path(__file__).parent.parent
 SECRET = "s3cr3t-api-key"
-TOOLS = {"list_chains", "get_quote", "get_route"}
+TOOLS = {"list_chains", "find_tokens", "get_quote", "get_route"}
 BIG = 10**30  # far beyond 2**64: must survive JSON as a string
 
 
@@ -37,6 +37,7 @@ class FakeProvider:
     def __init__(self) -> None:
         self.calls: list[tuple[str, int, str, str, int]] = []
         self.error: Exception | None = None
+        self.warnings: tuple[TokenWarning, ...] = ()
 
     async def best_quote(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
@@ -46,7 +47,9 @@ class FakeProvider:
             raise self.error
         best = quote_from_reserves(make_pool(1), WETH, USDC, amount_in, RICH)
         other = quote_from_reserves(make_pool(2), WETH, USDC, amount_in, (RICH[0] // 2, RICH[1]))
-        return PriceResult(best=best, alternatives=(other,), block=19_000_000)
+        return PriceResult(
+            best=best, alternatives=(other,), block=19_000_000, warnings=self.warnings
+        )
 
     async def best_route(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
@@ -60,8 +63,35 @@ class FakeProvider:
         )
         direct = quote_from_reserves(make_pool(1), WETH, USDC, amount_in, RICH)
         return RouteResult(
-            best=Route(hops=(first, second)), alternatives=(Route(hops=(direct,)),), block=777
+            best=Route(hops=(first, second)),
+            alternatives=(Route(hops=(direct,)),),
+            block=777,
+            warnings=self.warnings,
         )
+
+
+class FakeTokens:
+    """The part of DB the tools use directly: token search and lookup by address."""
+
+    def __init__(self) -> None:
+        self.searches: list[tuple[int, str, int, bool]] = []
+        self.lookups: list[tuple[int, str]] = []
+        self.result = TokenSearch(tokens=(), hidden_suspicious=0)
+        self.error: Exception | None = None
+
+    async def find_tokens(
+        self, chain_id: int, query: str, *, limit: int = 10, include_suspicious: bool = False
+    ) -> TokenSearch:
+        self.searches.append((chain_id, query, limit, include_suspicious))
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+    async def get_token(self, chain_id: int, address: str) -> Token | None:
+        self.lookups.append((chain_id, address))
+        if self.error is not None:
+            raise self.error
+        return {WETH.address: WETH, USDC.address: USDC}.get(address.lower())
 
 
 def chain_registry(*chain_ids: int) -> ChainRegistry:
@@ -84,7 +114,14 @@ def provider() -> FakeProvider:
 
 
 @pytest.fixture
-def lifecycle(monkeypatch: pytest.MonkeyPatch, provider: FakeProvider) -> Lifecycle:
+def tokens() -> FakeTokens:
+    return FakeTokens()
+
+
+@pytest.fixture
+def lifecycle(
+    monkeypatch: pytest.MonkeyPatch, provider: FakeProvider, tokens: FakeTokens
+) -> Lifecycle:
     """Replaces settings, logging setup and the real DB/RPC runtime with fakes."""
     seen = Lifecycle()
     settings = SimpleNamespace(log_level="INFO", log_json=False)
@@ -94,7 +131,11 @@ def lifecycle(monkeypatch: pytest.MonkeyPatch, provider: FakeProvider) -> Lifecy
         seen.settings_seen.append(received)
         seen.events.append("open")
         try:
-            yield Runtime(provider=provider, chains=chain_registry(8453, 1))  # type: ignore[arg-type]
+            yield Runtime(
+                provider=provider,  # type: ignore[arg-type]
+                chains=chain_registry(8453, 1),
+                db=tokens,  # type: ignore[arg-type]
+            )
         finally:
             seen.events.append("close")
 
@@ -139,11 +180,15 @@ def test_server_is_named_pool_prices() -> None:
     assert mcp_server.mcp.name == "pool-prices"
 
 
-def test_server_instructions_explain_chains_and_amounts() -> None:
+def test_server_instructions_give_the_order_of_calls_and_the_rules() -> None:
     instructions = mcp_server.mcp.instructions or ""
 
-    assert "list_chains" in instructions
-    assert "smallest unit" in instructions
+    order = [instructions.index(f"call {t}") for t in ("list_chains", "find_tokens")]
+    order.append(instructions.index("Call get_route"))
+    assert order == sorted(order)
+    assert "Never invent or recall token addresses" in instructions
+    assert "`warnings`" in instructions
+    assert "never convert" in instructions
 
 
 async def test_server_exposes_exactly_the_read_only_tools(lifecycle: Lifecycle) -> None:
@@ -171,16 +216,18 @@ async def test_quote_tools_input_schema(lifecycle: Lifecycle, name: str) -> None
         schema = (await tools_by_name(client))[name].input_schema
         properties = schema["properties"]
 
-        assert set(properties) == {"chain_id", "token_in", "token_out", "amount_in"}
-        assert set(schema["required"]) == set(properties)
+        required = {"chain_id", "token_in", "token_out"}
+        assert set(properties) == required | {"amount_in", "amount_in_decimals"}
+        assert set(schema["required"]) == required
         assert "ctx" not in properties
         assert properties["chain_id"]["type"] == "integer"
         assert properties["chain_id"]["exclusiveMinimum"] == 0
         for field in ("token_in", "token_out"):
             assert properties[field]["pattern"] == "^0x[0-9a-fA-F]{40}$"
-        assert properties["amount_in"]["type"] == "string"
-        assert properties["amount_in"]["pattern"] == "^[0-9]{1,78}$"
+        raw = next(x for x in properties["amount_in"]["anyOf"] if x["type"] == "string")
+        assert raw["pattern"] == "^[0-9]{1,78}$"
         assert "smallest unit" in properties["amount_in"]["description"]
+        assert "whole tokens" in properties["amount_in_decimals"]["description"]
 
 
 async def test_list_chains_takes_no_arguments(lifecycle: Lifecycle) -> None:
@@ -265,6 +312,197 @@ async def test_get_route_returns_hops_and_totals(
         assert [len(r["hops"]) for r in body["alternatives"]] == [1]
         assert body["block_number"] == 777
         assert provider.calls == [("route", 8453, WETH_ADDR, USDC_ADDR, 10**18)]
+
+
+# --- find_tokens ---
+
+
+async def test_find_tokens_returns_trust_and_the_hidden_count(
+    lifecycle: Lifecycle, tokens: FakeTokens
+) -> None:
+    match = TokenMatch(**USDC.model_dump(), listed=True, listed_by=("manual",), suspicious=False)
+    tokens.result = TokenSearch(tokens=(match,), hidden_suspicious=2)
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("find_tokens", {"chain_id": 1, "query": " usdc "})
+
+        assert not result.is_error, text_of(result)
+        assert result.structured_content == {
+            "tokens": [
+                {
+                    "chain_id": 1,
+                    "address": USDC_ADDR.lower(),
+                    "symbol": "USDC",
+                    "decimals": 6,
+                    "listed": True,
+                    "listed_by": ["manual"],
+                    "suspicious": False,
+                }
+            ],
+            "hidden_suspicious": 2,
+        }
+        assert tokens.searches == [(1, "usdc", 10, False)]
+
+
+async def test_find_tokens_passes_limit_and_flag(lifecycle: Lifecycle, tokens: FakeTokens) -> None:
+    async with Client(mcp_server.mcp) as client:
+        args = {"chain_id": 8453, "query": USDC_ADDR, "limit": 50, "include_suspicious": True}
+        result = await client.call_tool("find_tokens", args)
+
+        assert not result.is_error, text_of(result)
+        assert tokens.searches == [(8453, USDC_ADDR, 50, True)]
+
+
+async def test_find_tokens_without_matches_is_not_an_error(lifecycle: Lifecycle) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("find_tokens", {"chain_id": 1, "query": "nope"})
+
+        assert not result.is_error
+        assert result.structured_content == {"tokens": [], "hidden_suspicious": 0}
+
+
+async def test_find_tokens_on_unknown_chain_fails_like_a_quote(
+    lifecycle: Lifecycle, tokens: FakeTokens
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("find_tokens", {"chain_id": 56, "query": "usdc"})
+
+        assert result.is_error
+        assert "chain 56 is not supported (supported: 8453, 1)" in text_of(result)
+        assert tokens.searches == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [{"query": ""}, {"query": "   "}, {"query": "a" * 43}, {"limit": 0}, {"limit": 51}],
+    ids=["empty", "blank", "too-long", "limit-0", "limit-51"],
+)
+async def test_find_tokens_rejects_invalid_input_before_the_database(
+    lifecycle: Lifecycle, tokens: FakeTokens, override: dict[str, Any]
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        args = {"chain_id": 1, "query": "usdc", **override}
+        result = await client.call_tool("find_tokens", args)
+
+        assert result.is_error
+        assert tokens.searches == []
+
+
+async def test_find_tokens_description_tells_how_to_read_the_result(lifecycle: Lifecycle) -> None:
+    async with Client(mcp_server.mcp) as client:
+        description = (await tools_by_name(client))["find_tokens"].description or ""
+
+        for phrase in (
+            "Always call this",
+            "hidden_suspicious",
+            "bridged USDC",
+            "only if the user explicitly asks",
+            "use WETH",
+        ):
+            assert phrase in description, phrase
+
+
+async def test_database_errors_do_not_leak_their_message(
+    lifecycle: Lifecycle, tokens: FakeTokens
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        tokens.error = RuntimeError(f"postgres://user:{SECRET}@host failed")
+        search = await client.call_tool("find_tokens", {"chain_id": 1, "query": "usdc"})
+        quote = await client.call_tool("get_quote", human_args("1"))
+
+        for result in (search, quote):
+            assert result.is_error
+            assert "internal error" in text_of(result)
+            assert SECRET not in text_of(result)
+
+
+# --- human amounts and warnings ---
+
+
+def human_args(amount: str, **overrides: Any) -> dict[str, Any]:
+    args = quote_args(amount_in_decimals=amount, **overrides)
+    del args["amount_in"]
+    return args
+
+
+@pytest.mark.parametrize(("tool", "kind"), [("get_quote", "quote"), ("get_route", "route")])
+async def test_human_amount_reaches_the_service_in_smallest_units(
+    lifecycle: Lifecycle, provider: FakeProvider, tokens: FakeTokens, tool: str, kind: str
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool(tool, human_args("1"))
+
+        assert not result.is_error, text_of(result)
+        assert provider.calls == [(kind, 1, WETH_ADDR, USDC_ADDR, 10**18)]
+        assert tokens.lookups == [(1, WETH_ADDR)]
+
+
+async def test_integer_amount_needs_no_token_lookup(
+    lifecycle: Lifecycle, tokens: FakeTokens
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("get_quote", quote_args(amount_in_decimals=None))
+
+        assert not result.is_error, text_of(result)
+        assert tokens.lookups == []
+
+
+@pytest.mark.parametrize("tool", ["get_quote", "get_route"])
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (quote_args(amount_in_decimals="1"), "exactly one of amount_in and amount_in_decimals"),
+        (quote_args(amount_in=None), "exactly one of amount_in and amount_in_decimals"),
+        (human_args("1,5"), "dot, no commas"),
+        (human_args("1e3"), "dot, no commas or exponent"),
+        (human_args("0"), "must be positive"),
+        (human_args("1.0000001", token_in=USDC_ADDR, token_out=WETH_ADDR), "this token has 6"),
+        (human_args("1" + "0" * 60), "fit into uint256"),
+        (human_args("1", token_in=DAI.address), "call find_tokens first"),
+        (human_args("1", chain_id=56), "chain 56 is not supported (supported: 8453, 1)"),
+        (quote_args(amount_in="0"), "must be positive"),
+        (quote_args(amount_in="9" * 78), "fit into uint256"),
+    ],
+    ids=[
+        "both",
+        "none",
+        "comma",
+        "exponent",
+        "zero",
+        "too-many-decimals",
+        "above-uint256",
+        "unknown-token",
+        "unknown-chain",
+        "raw-zero",
+        "raw-above-uint256",
+    ],
+)
+async def test_bad_amounts_explain_themselves_and_never_reach_the_service(
+    lifecycle: Lifecycle, provider: FakeProvider, tool: str, args: dict[str, Any], message: str
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool(tool, args)
+
+        assert result.is_error
+        assert message in text_of(result)
+        assert provider.calls == []
+
+
+@pytest.mark.parametrize("tool", ["get_quote", "get_route"])
+async def test_result_has_human_fields_and_warnings(
+    lifecycle: Lifecycle, provider: FakeProvider, tool: str
+) -> None:
+    provider.warnings = (TokenWarning(code="unlisted", address=USDC_ADDR, message="check it"),)
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool(tool, human_args("1.5"))
+
+        assert not result.is_error, text_of(result)
+        body = result.structured_content
+        assert body is not None
+        assert body["warnings"] == [
+            {"code": "unlisted", "address": USDC_ADDR.lower(), "message": "check it"}
+        ]
+        assert body["best"]["amount_in_decimals"] == "1.5"
+        assert {"amount_out_decimals", "rate"} <= set(body["best"])
 
 
 # --- errors ---

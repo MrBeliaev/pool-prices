@@ -16,7 +16,16 @@ from pool_prices.errors import (
     UnsupportedChainError,
     UnsupportedPairError,
 )
-from pool_prices.models import ADDRESS_PATTERN, UINT256_MAX, Quote, Route, Token, Uint256
+from pool_prices.models import (
+    ADDRESS_PATTERN,
+    UINT256_MAX,
+    HumanAmounts,
+    Quote,
+    Route,
+    Token,
+    TokenWarning,
+    Uint256,
+)
 from pool_prices.observability import (
     METRICS_CONTENT_TYPE,
     Metrics,
@@ -24,7 +33,7 @@ from pool_prices.observability import (
     install_middleware,
 )
 from pool_prices.runtime import open_runtime
-from pool_prices.service import Readiness
+from pool_prices.service import PriceResult, Readiness, RouteResult
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +47,10 @@ class QuoteResponse(BaseModel):
     best: Quote
     alternatives: list[Quote]
     block_number: int | None = None
+    warnings: list[TokenWarning]
 
 
-class RouteResponse(BaseModel):
+class RouteResponse(HumanAmounts, BaseModel):
     token_in: Token
     token_out: Token
     amount_in: Uint256
@@ -52,6 +62,7 @@ class RoutesResponse(BaseModel):
     best: RouteResponse
     alternatives: list[RouteResponse]
     block_number: int | None = None
+    warnings: list[TokenWarning]
 
 
 class ErrorResponse(BaseModel):
@@ -74,6 +85,24 @@ def route_response(route: Route) -> RouteResponse:
         amount_in=route.amount_in,
         amount_out=route.amount_out,
         hops=list(route.hops),
+    )
+
+
+def quote_response(result: PriceResult) -> QuoteResponse:
+    return QuoteResponse(
+        best=result.best,
+        alternatives=list(result.alternatives),
+        block_number=result.block,
+        warnings=list(result.warnings),
+    )
+
+
+def routes_response(result: RouteResult) -> RoutesResponse:
+    return RoutesResponse(
+        best=route_response(result.best),
+        alternatives=[route_response(r) for r in result.alternatives],
+        block_number=result.block,
+        warnings=list(result.warnings),
     )
 
 
@@ -176,9 +205,7 @@ def create_app(provider: PriceProvider | None = None, metrics: Metrics | None = 
         amount_in: Annotated[str, Query(pattern=r"^[0-9]{1,78}$")],
     ) -> QuoteResponse:
         result = await provider.best_quote(chain_id, token_in, token_out, parse_amount(amount_in))
-        return QuoteResponse(
-            best=result.best, alternatives=list(result.alternatives), block_number=result.block
-        )
+        return quote_response(result)
 
     @app.get("/v1/route", response_model=RoutesResponse, responses=ERROR_RESPONSES)
     async def route(
@@ -189,10 +216,6 @@ def create_app(provider: PriceProvider | None = None, metrics: Metrics | None = 
         amount_in: Annotated[str, Query(pattern=r"^[0-9]{1,78}$")],
     ) -> RoutesResponse:
         result = await provider.best_route(chain_id, token_in, token_out, parse_amount(amount_in))
-        return RoutesResponse(
-            best=route_response(result.best),
-            alternatives=[route_response(r) for r in result.alternatives],
-            block_number=result.block,
-        )
+        return routes_response(result)
 
     return app

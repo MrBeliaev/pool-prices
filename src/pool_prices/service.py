@@ -13,7 +13,7 @@ from pool_prices.chain.stats import chain_scope, record_rpc_call
 from pool_prices.dex import v2, v3, v4
 from pool_prices.errors import NoRouteError, QuotersFailedError, UnsupportedPairError
 from pool_prices.logsafe import describe_error
-from pool_prices.models import Dex, DexProtocol, Pool, Quote, Route, Token
+from pool_prices.models import Dex, DexProtocol, Pool, Quote, Route, Token, TokenTrust, TokenWarning
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,10 @@ class PoolSource(Protocol):
 
     async def get_intermediates(self, chain_id: int) -> list[str]: ...
 
+    async def get_trust(
+        self, chain_id: int, addresses: Sequence[str]
+    ) -> Mapping[str, TokenTrust]: ...
+
     async def ping(self) -> None: ...
 
 
@@ -125,6 +129,7 @@ class PriceResult:
     best: Quote
     alternatives: tuple[Quote, ...]
     block: int | None = None
+    warnings: tuple[TokenWarning, ...] = ()
 
     @property
     def all(self) -> tuple[Quote, ...]:
@@ -136,6 +141,7 @@ class RouteResult:
     best: Route
     alternatives: tuple[Route, ...]
     block: int | None = None
+    warnings: tuple[TokenWarning, ...] = ()
 
     @property
     def all(self) -> tuple[Route, ...]:
@@ -157,6 +163,29 @@ def find_token(pools: Sequence[Pool], address: str) -> Token:
             if token.address == wanted:
                 return token
     raise NoRouteError(f"token {address} not found")
+
+
+def trust_warning(token: Token, trust: TokenTrust | None) -> TokenWarning | None:
+    if trust is not None and trust.suspicious:
+        return TokenWarning(
+            code="suspicious",
+            address=token.address,
+            message=(
+                f"{token.symbol} ({token.address}) looks like a fake: it is on no trusted token "
+                "list and copies a known token or hides characters in its symbol. "
+                "Do not rely on this price."
+            ),
+        )
+    if trust is None or not trust.listed:
+        return TokenWarning(
+            code="unlisted",
+            address=token.address,
+            message=(
+                f"{token.symbol} ({token.address}) is on no trusted token list. "
+                "Check the address before relying on this price."
+            ),
+        )
+    return None
 
 
 class PriceService:
@@ -212,8 +241,12 @@ class PriceService:
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
     ) -> PriceResult:
         quotes, block = await self.get_quotes_at_block(chain_id, token_in, token_out, amount_in)
-
-        return PriceResult(best=quotes[0], alternatives=tuple(quotes[1:]), block=block)
+        return PriceResult(
+            best=quotes[0],
+            alternatives=tuple(quotes[1:]),
+            block=block,
+            warnings=await self._warnings(chain_id, quotes[0].token_in, quotes[0].token_out),
+        )
 
     async def best_route(
         self, chain_id: int, token_in: str, token_out: str, amount_in: int
@@ -222,8 +255,12 @@ class PriceService:
         ctx = self._chains.get(chain_id)
         block = await self._resolve_block(ctx)
         routes = await self._routes(ctx, token_in.lower(), token_out.lower(), amount_in, block)
-
-        return RouteResult(best=routes[0], alternatives=tuple(routes[1:]), block=block)
+        return RouteResult(
+            best=routes[0],
+            alternatives=tuple(routes[1:]),
+            block=block,
+            warnings=await self._warnings(chain_id, routes[0].token_in, routes[0].token_out),
+        )
 
     async def ready(self) -> Readiness:
 
@@ -253,6 +290,11 @@ class PriceService:
             db=db_ok,
             rpc={ctx.chain_id: ok for ctx, ok in zip(contexts, rpc_ok, strict=True)},
         )
+
+    async def _warnings(self, chain_id: int, *tokens: Token) -> tuple[TokenWarning, ...]:
+        trust = await self._db.get_trust(chain_id, [token.address for token in tokens])
+        found = (trust_warning(token, trust.get(token.address)) for token in tokens)
+        return tuple(warning for warning in found if warning is not None)
 
     @staticmethod
     def _validate(token_in: str, token_out: str, amount_in: int) -> None:

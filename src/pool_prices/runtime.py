@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pool_prices.caching_service import CachingPriceService
 from pool_prices.chain.registry import ChainRegistry, open_chains
 from pool_prices.config import Settings
-from pool_prices.db import open_db
+from pool_prices.db import DB, open_db
 from pool_prices.service import PriceService
 
 
@@ -13,6 +13,7 @@ from pool_prices.service import PriceService
 class Runtime:
     provider: CachingPriceService
     chains: ChainRegistry
+    db: DB
 
 
 @asynccontextmanager
@@ -33,4 +34,4 @@ async def open_runtime(
             ttl=settings.cache_ttl_seconds,
             on_event=on_cache_event,
         )
-        yield Runtime(provider=provider, chains=chains)
+        yield Runtime(provider=provider, chains=chains, db=db)
