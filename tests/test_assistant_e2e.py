@@ -7,6 +7,7 @@ import asyncio
 import json
 import os
 import pty
+import signal
 import subprocess
 import sys
 import uuid
@@ -19,6 +20,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from tests.assistant_fakes import KEY, call, reply, sse, text
 from tests.fakechain import USDC, WETH, FakeChain, reserves_data
 
 DSN = os.environ.get("TEST_DATABASE_URL")
@@ -28,7 +30,6 @@ pytestmark = [
 ]
 SCHEMA_SQL = (Path(__file__).parent.parent / "sql" / "schema.sql").read_text()
 PAIR = "0xb4e16d0168e52d35cacd2c6185b44281ec28c9dc"
-KEY = "sk-ant-s3cr3t"
 
 
 class FakeApi:
@@ -40,21 +41,21 @@ class FakeApi:
         self.gate = asyncio.Event()  # cleared: the model keeps thinking
         self.gate.set()
 
-    async def handle(self, request: web.Request) -> web.Response:
+    async def handle(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
         self.requests.append(body)
         self.asked.set()
         await self.gate.wait()
         if len(self.requests) == 1:
             content = [
-                self.call("t1", "find_tokens", chain_id=1, query="weth"),
-                self.call("t2", "find_tokens", chain_id=1, query="usdc"),
+                call("t1", "find_tokens", chain_id=1, query="weth"),
+                call("t2", "find_tokens", chain_id=1, query="usdc"),
             ]
         elif len(self.requests) == 2:
             found = [json.loads(r["content"]) for r in body["messages"][-1]["content"]]
             token_in, token_out = (f["tokens"][0]["address"] for f in found)
             content = [
-                self.call(
+                call(
                     "t3",
                     "get_route",
                     chain_id=1,
@@ -64,23 +65,12 @@ class FakeApi:
                 )
             ]
         else:
-            content = [{"type": "text", "text": "FINAL ANSWER"}]
-        return web.json_response(
-            {
-                "id": "msg_1",
-                "type": "message",
-                "role": "assistant",
-                "model": "fake",
-                "content": content,
-                "stop_reason": "end_turn" if content[0]["type"] == "text" else "tool_use",
-                "stop_sequence": None,
-                "usage": {"input_tokens": 100, "output_tokens": 10},
-            }
-        )
-
-    @staticmethod
-    def call(id_: str, name: str, **arguments: Any) -> dict[str, Any]:
-        return {"type": "tool_use", "id": id_, "name": name, "input": arguments}
+            content = [text("FINAL ANSWER")]
+        response = web.StreamResponse(headers={"content-type": "text/event-stream"})
+        await response.prepare(request)
+        for part in sse(reply(*content, tokens=(100, 10), cache=(20, 30))):
+            await response.write(part)
+        return response
 
 
 # login_tty makes the pseudo-terminal the controlling one, so that \x03 becomes SIGINT.
@@ -218,14 +208,17 @@ async def test_question_answer_and_exit_without_orphans(
     output = terminal.output
     assert output.count("1 token, 0 hidden") == 2
     assert "1 WETH = 1993." in output and "USDC, 2 warnings" in output
-    assert "[3 steps, 300 tokens in, 30 out]" in output
+    assert (
+        "tokens: 300 in, 60 cache write, 90 cache read, 30 out | $0.0011, session $0.0011]"
+        in output
+    )
     assert "Traceback" not in output and "INFO" not in output and KEY not in output
     requests = api[0].requests
-    assert "Never invent or recall token addresses" in requests[0]["system"]
+    assert "Never invent or recall token addresses" in requests[0]["system"][0]["text"]
     assert "warnings" in requests[2]["messages"][-1]["content"][0]["content"]
 
 
-async def test_ctrl_c_while_the_model_is_thinking(
+async def test_ctrl_c_interrupts_the_answer_and_the_chat_goes_on(
     terminal: Terminal, api: tuple[FakeApi, str]
 ) -> None:
     fake = api[0]
@@ -237,8 +230,35 @@ async def test_ctrl_c_while_the_model_is_thinking(
     async with asyncio.timeout(15):
         await fake.asked.wait()
     terminal.send(b"\x03")
+    await terminal.wait_for("[interrupted]")
+    await terminal.wait_for("> ")
+    assert is_running(server)
+
+    fake.requests.clear()
+    fake.gate.set()
+    terminal.send(b"price of 1 WETH in USDC?\n")
+    await terminal.wait_for("FINAL ANSWER")
+    await terminal.wait_for("> ")
+    terminal.send(b"\x03")
 
     assert await terminal.wait_exit() == 0
-    fake.gate.set()
     assert not is_running(server)
     assert "Traceback" not in terminal.output
+
+
+async def test_killed_server_is_replaced_during_the_chat(
+    terminal: Terminal, api: tuple[FakeApi, str]
+) -> None:
+    await terminal.wait_for("> ")
+    [server] = terminal.children()
+    os.kill(server, signal.SIGKILL)
+
+    terminal.send(b"price of 1 WETH in USDC?\n")
+    await terminal.wait_for("FINAL ANSWER")
+    await terminal.wait_for("> ")
+    [new_server] = [pid for pid in terminal.children() if pid != server]
+    terminal.send(b"\x04")
+
+    assert await terminal.wait_exit() == 0
+    assert "1 WETH = 1993." in terminal.output
+    assert not is_running(new_server)

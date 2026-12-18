@@ -11,7 +11,7 @@ def to_api_tools(tools: Iterable[Tool]) -> list[ToolParam]:
         ToolParam(
             name=tool.name, description=tool.description or "", input_schema=tool.input_schema
         )
-        for tool in tools
+        for tool in sorted(tools, key=lambda tool: tool.name)
     ]
 
 

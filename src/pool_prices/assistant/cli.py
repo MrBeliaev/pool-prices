@@ -2,14 +2,17 @@ import argparse
 import asyncio
 import json
 import os
+import signal
 import sys
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
+from contextlib import contextmanager
 from typing import Any, TextIO
 
 import anthropic
 from pydantic import ValidationError
 
-from pool_prices.assistant.agent import Agent, Answer, Ending
+from pool_prices.assistant.agent import Agent, Answer, Ending, Limits
+from pool_prices.assistant.pricing import ModelPrices, Spending, UnknownModelError, prices_of
 from pool_prices.assistant.session import (
     SessionStartError,
     ToolOutcome,
@@ -21,11 +24,18 @@ from pool_prices.observability import configure_logging
 
 EXIT_COMMANDS = {"", "/exit", "/quit"}
 RESET_COMMAND = "/reset"
-GREETING = "Ask about DEX prices. /reset clears the history; /exit, an empty line or Ctrl+D quits."
+COMMAND_PREFIX = "/"
+GREETING = (
+    "Ask about DEX prices. Ctrl+C interrupts an answer; /reset clears the history; "
+    "/exit, an empty line or Ctrl+D quits."
+)
 NOTES = {
     Ending.TOKEN_LIMIT: "The answer is cut off: the token limit was reached.",
     Ending.STEP_LIMIT: "I could not finish within the step limit. Try a simpler question.",
     Ending.STOPPED: "The model stopped without finishing the answer",
+    Ending.TIME_LIMIT: "I could not finish within the time limit. Try again or ask less at once.",
+    Ending.COST_LIMIT: "I stopped: the question reached its cost limit.",
+    Ending.LOOP: "I stopped: the model kept repeating the same tool call.",
 }
 
 
@@ -66,34 +76,61 @@ class LineReader:
 
 
 class Console:
+    """The terminal. Also the listener of the agent: prints the answer while it is generated."""
+
     def __init__(self, out: TextIO) -> None:
         self._out = out
         self._color = out.isatty() and "NO_COLOR" not in os.environ
+        self._line_open = False
 
     def prompt(self) -> None:
         print("\n> ", end="", file=self._out, flush=True)
 
     def text(self, text: str) -> None:
+        self._end_line()
         print(text, file=self._out, flush=True)
 
     def note(self, text: str) -> None:
         line = f"  {text}"
         self.text(f"\x1b[90m{line}\x1b[0m" if self._color else line)
 
-    def tool(self, name: str, arguments: Mapping[str, Any], outcome: ToolOutcome) -> None:
-        self.note(f"{name}({short_arguments(arguments)}) -> {summarize(outcome)}")
+    def on_text(self, chunk: str) -> None:
+        if chunk:
+            print(chunk, end="", file=self._out, flush=True)
+            self._line_open = not chunk.endswith("\n")
 
-    def answer(self, answer: Answer) -> None:
-        if answer.text:
-            self.text(answer.text)
+    def on_call(self, name: str, arguments: Mapping[str, Any]) -> None:
+        self.note(f"{name}({short_arguments(arguments)})")
+
+    def on_result(self, name: str, outcome: ToolOutcome) -> None:
+        self.note(f"{name} -> {summarize(outcome)}")
+
+    def end(self, answer: Answer, session: Spending) -> None:
+        """The last lines of an answer. Its text is already on the screen."""
         if answer.ending is Ending.STOPPED:
             self.text(f"{NOTES[answer.ending]} (stop reason: {answer.stop_reason}).")
         elif answer.ending in NOTES:
             self.text(NOTES[answer.ending])
+        usage = answer.spent.usage
         self.note(
-            f"[{count(answer.steps, 'step')}, "
-            f"{answer.input_tokens} tokens in, {answer.output_tokens} out]"
+            f"[{count(answer.steps, 'step')}, {answer.seconds:.1f} s | "
+            f"tokens: {usage.input} in, {usage.cache_write} cache write, "
+            f"{usage.cache_read} cache read, {usage.output} out | "
+            f"{dollars(answer.spent)}, session {dollars(session)}]"
         )
+
+    def failed(self, text: str, session: Spending) -> None:
+        self.text(text)
+        self.note(f"[session {dollars(session)}]")
+
+    def _end_line(self) -> None:
+        if self._line_open:
+            print(file=self._out)
+            self._line_open = False
+
+
+def dollars(spent: Spending) -> str:
+    return f"${spent.cost:.4f}"
 
 
 def count(number: int, noun: str) -> str:
@@ -137,6 +174,37 @@ def summarize(outcome: ToolOutcome) -> str:
     return clip(outcome.text, 80)
 
 
+@contextmanager
+def interrupts(task: asyncio.Task[Any]) -> Generator[None]:
+    """Ctrl+C cancels only this task, not the whole program."""
+    loop = asyncio.get_running_loop()
+    previous = signal.getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(task.cancel))
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+async def answer(agent: Agent, question: str, console: Console) -> None:
+    task = asyncio.create_task(agent.ask(question))
+    try:
+        with interrupts(task):
+            console.end(await task, agent.spent)
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+        console.failed("[interrupted]", agent.spent)
+    except anthropic.AuthenticationError:
+        console.failed("The API rejected the key: check ANTHROPIC_API_KEY.", agent.spent)
+    except anthropic.APIStatusError as error:
+        reason = error.type or error.status_code
+        console.failed(f"API error ({reason}): {clip(error.message, 300)}", agent.spent)
+    except anthropic.APIError as error:
+        console.failed(f"API error: {type(error).__name__}", agent.spent)
+
+
 async def chat(agent: Agent, reader: LineReader, console: Console) -> None:
     console.text(GREETING)
     while True:
@@ -148,32 +216,49 @@ async def chat(agent: Agent, reader: LineReader, console: Console) -> None:
             agent.reset()
             console.note("history cleared")
             continue
-        try:
-            console.answer(await agent.ask(line))
-        except anthropic.AuthenticationError:
-            console.text("The API rejected the key: check ANTHROPIC_API_KEY.")
-        except anthropic.APIStatusError as error:
-            console.text(f"API error {error.status_code}: {clip(error.message, 300)}")
-        except anthropic.APIError as error:
-            console.text(f"API error: {type(error).__name__}")
+        if line.startswith(COMMAND_PREFIX):
+            console.note(f"unknown command {line!r}, use {RESET_COMMAND} or /exit")
+            continue
+        await answer(agent, line, console)
 
 
-async def run(settings: AssistantSettings, *, server_log: TextIO) -> None:
+def api_client(settings: AssistantSettings) -> anthropic.AsyncAnthropic:
+    """The SDK retries 408, 409, 429, 5xx and network errors and respects `retry-after`.
+
+    In a stream the timeout limits the pause between two events, not the whole response.
+    """
+    return anthropic.AsyncAnthropic(
+        api_key=settings.anthropic_api_key.get_secret_value(),
+        max_retries=settings.api_max_retries,
+        timeout=anthropic.Timeout(settings.api_timeout_seconds, connect=5.0),
+    )
+
+
+async def run(settings: AssistantSettings, prices: ModelPrices, *, server_log: TextIO) -> None:
     console = Console(sys.stdout)
-    server = stdio_server(server_environment(), server_log)
     async with (
-        anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value()) as client,
-        open_session(server, timeout_seconds=settings.tool_timeout_seconds) as session,
+        api_client(settings) as client,
+        open_session(
+            lambda: stdio_server(server_environment(), server_log),
+            timeout_seconds=settings.tool_timeout_seconds,
+        ) as session,
     ):
         agent = Agent(
             client,
             session,
+            console,
             model=settings.model,
-            max_tokens=settings.max_tokens,
-            max_steps=settings.max_steps,
-            max_tool_result_chars=settings.max_tool_result_chars,
-            on_tool=console.tool,
-            on_text=console.text,
+            prices=prices,
+            limits=Limits(
+                tokens=settings.max_tokens,
+                steps=settings.max_steps,
+                seconds=settings.max_question_seconds,
+                usd=settings.max_question_usd,
+                tool_result_chars=settings.max_tool_result_chars,
+                compact_keep_questions=settings.compact_keep_questions,
+                compact_min_chars=settings.compact_min_chars,
+            ),
+            prompt_cache=settings.prompt_cache,
         )
         await chat(agent, LineReader(sys.stdin.fileno()), console)
 
@@ -189,16 +274,19 @@ def main() -> None:
     configure_logging("INFO" if verbose else "WARNING", json_format=False)
     try:
         settings = AssistantSettings()
+        prices = prices_of(settings.model, settings.prices)
     except ValidationError as error:
         fields = [str(item["loc"][0]) for item in error.errors()]
         names = [name if name.isupper() else f"ASSISTANT_{name.upper()}" for name in fields]
         sys.exit(f"Missing or invalid settings: {', '.join(names)}")
+    except UnknownModelError as error:
+        sys.exit(f"Error: {error}.")
     try:
         if verbose:
-            asyncio.run(run(settings, server_log=sys.stderr))
+            asyncio.run(run(settings, prices, server_log=sys.stderr))
         else:
             with open(os.devnull, "w") as devnull:
-                asyncio.run(run(settings, server_log=devnull))
+                asyncio.run(run(settings, prices, server_log=devnull))
     except SessionStartError as error:
         sys.exit(f"Error: {error}. Run with --verbose to see its logs.")
     except KeyboardInterrupt:
