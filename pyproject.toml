@@ -24,6 +24,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "mcp>=2.3.0",
     "prometheus-client>=0.26.0",
+    "prompt-toolkit>=3",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.3",
     "python-dotenv>=1.2.4",
@@ -71,7 +72,7 @@ asyncio_default_fixture_loop_scope = "function"
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
+files = ["src", "tests", "evals"]
 enable_error_code = ["possibly-undefined"]
 
 [tool.coverage.run]

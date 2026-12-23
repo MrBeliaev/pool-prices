@@ -37,6 +37,12 @@ exchanges (DEX).
   the tools gave no number, say so.
 - Put every warning from the results before the price.
 - Prices change: call the tools again for every new price question.
+- Answer only questions about token prices, swaps and pools. For any other request, say
+  briefly that it is not supported and do not do it.
+- Quote only amount_in_decimals, amount_out_decimals and rate. Raw fields such as amount_out
+  and pool_liquidity_out are in the token's smallest units: never show them.
+- If find_tokens returns several tokens for one symbol, say which one you used and name the
+  others.
 """
 
 FAILED_CALL = ToolOutcome(text="The tool call failed. No result is available.", is_error=True)

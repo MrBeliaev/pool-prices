@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test coverage check hooks migrate up down docker-build docker-run
+.PHONY: install lint format typecheck test coverage check eval hooks migrate up down docker-build docker-run
 
 install:
 	uv sync
@@ -21,8 +21,12 @@ coverage:
 check:
 	uv run ruff check .
 	uv run ruff format --check .
-	uv run mypy src tests
+	uv run mypy src tests evals
 	uv run pytest
+
+# Costs money: runs the dataset against the real model. Options: make eval ARGS="--repeats 3"
+eval:
+	uv run python -m evals $(ARGS)
 
 hooks:
 	uv run pre-commit install

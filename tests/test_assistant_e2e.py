@@ -77,6 +77,9 @@ class FakeApi:
 LAUNCH = "import os; os.login_tty(0); from pool_prices.assistant.cli import main; main()"
 
 
+LINE_EDITOR_READY = "\x1b[?2004h"  # prompt_toolkit turns on bracketed paste
+
+
 class Terminal:
     """The assistant running in a pseudo-terminal."""
 
@@ -93,6 +96,11 @@ class Terminal:
             cwd=cwd,
         )
         os.close(inner)
+
+    async def wait_for_prompt(self) -> None:
+        """Waits until the line editor owns the terminal: a key sent earlier would be lost."""
+        await self.wait_for("> ")
+        await self.wait_for(LINE_EDITOR_READY)
 
     def send(self, data: bytes) -> None:
         os.write(self._fd, data)
@@ -195,12 +203,12 @@ def is_running(pid: int) -> bool:
 async def test_question_answer_and_exit_without_orphans(
     terminal: Terminal, api: tuple[FakeApi, str], key: bytes
 ) -> None:
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     [server] = terminal.children()
 
     terminal.send(b"price of 1 WETH in USDC?\n")
     await terminal.wait_for("FINAL ANSWER")
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     terminal.send(key)
 
     assert await terminal.wait_exit() == 0
@@ -223,7 +231,7 @@ async def test_ctrl_c_interrupts_the_answer_and_the_chat_goes_on(
 ) -> None:
     fake = api[0]
     fake.gate.clear()
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     [server] = terminal.children()
 
     terminal.send(b"price?\n")
@@ -231,14 +239,14 @@ async def test_ctrl_c_interrupts_the_answer_and_the_chat_goes_on(
         await fake.asked.wait()
     terminal.send(b"\x03")
     await terminal.wait_for("[interrupted]")
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     assert is_running(server)
 
     fake.requests.clear()
     fake.gate.set()
     terminal.send(b"price of 1 WETH in USDC?\n")
     await terminal.wait_for("FINAL ANSWER")
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     terminal.send(b"\x03")
 
     assert await terminal.wait_exit() == 0
@@ -249,16 +257,38 @@ async def test_ctrl_c_interrupts_the_answer_and_the_chat_goes_on(
 async def test_killed_server_is_replaced_during_the_chat(
     terminal: Terminal, api: tuple[FakeApi, str]
 ) -> None:
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     [server] = terminal.children()
     os.kill(server, signal.SIGKILL)
 
     terminal.send(b"price of 1 WETH in USDC?\n")
     await terminal.wait_for("FINAL ANSWER")
-    await terminal.wait_for("> ")
+    await terminal.wait_for_prompt()
     [new_server] = [pid for pid in terminal.children() if pid != server]
     terminal.send(b"\x04")
 
     assert await terminal.wait_exit() == 0
     assert "1 WETH = 1993." in terminal.output
     assert not is_running(new_server)
+
+
+LEFT, UP, BACKSPACE = b"\x1b[D", b"\x1b[A", b"\x7f"
+
+
+async def test_arrows_edit_the_line_and_recall_the_last_question(
+    terminal: Terminal, api: tuple[FakeApi, str]
+) -> None:
+    fake = api[0]
+    await terminal.wait_for_prompt()
+
+    terminal.send(b"price of 1 WETH in USDX?" + LEFT + BACKSPACE + b"C\r")
+    await terminal.wait_for("FINAL ANSWER")
+    await terminal.wait_for_prompt()
+    terminal.send(UP + b"\r")
+    await terminal.wait_for("FINAL ANSWER")
+    await terminal.wait_for_prompt()
+    terminal.send(b"\x04")
+
+    assert await terminal.wait_exit() == 0
+    questions = [fake.requests[i]["messages"][-1]["content"][0]["text"] for i in (0, 3)]
+    assert questions == ["price of 1 WETH in USDC?"] * 2
