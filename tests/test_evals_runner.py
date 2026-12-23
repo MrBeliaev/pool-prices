@@ -11,11 +11,11 @@ from typing import Any
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from evals.environment import USDC, WETH
 
 import evals.__main__ as cli
 from evals.checks import CheckResult
 from evals.dataset import Case, Expectations, load_cases
+from evals.environment import USDC, WETH
 from evals.record import Record, Recorder, Turn
 from evals.report import Score, Summary, percentile, render, summarize
 from evals.runner import Outcome, Results, RunFile, run_all, run_case, write_record

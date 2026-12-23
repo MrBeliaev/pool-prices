@@ -9,6 +9,8 @@ from typing import Any
 
 import asyncpg
 import pytest
+
+from evals.dataset import Category, DatasetError, load_cases
 from evals.environment import (
     ARB_USDC,
     ARB_USDC_E,
@@ -18,8 +20,6 @@ from evals.environment import (
     ZORBLE,
     frozen_environment,
 )
-
-from evals.dataset import Category, DatasetError, load_cases
 from pool_prices.assistant.session import McpSession, open_session, stdio_server
 from pool_prices.mcp_server import mcp
 
