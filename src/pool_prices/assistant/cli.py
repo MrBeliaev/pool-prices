@@ -6,9 +6,10 @@ import signal
 import sys
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
-from typing import Any, TextIO
+from typing import Any, Protocol, TextIO
 
 import anthropic
+from prompt_toolkit import PromptSession
 from pydantic import ValidationError
 
 from pool_prices.assistant.agent import Agent, Answer, Ending, Limits
@@ -39,8 +40,27 @@ NOTES = {
 }
 
 
+class Reader(Protocol):
+    async def read(self) -> str | None: ...
+
+
+class TerminalReader:
+    """Reads lines from a terminal: arrows edit the line, up and down go through the history."""
+
+    def __init__(self) -> None:
+        self._session: PromptSession[str] = PromptSession()
+
+    async def read(self) -> str | None:
+        """The next line, or None after Ctrl+D or Ctrl+C."""
+        try:
+            line = await self._session.prompt_async()
+        except (EOFError, KeyboardInterrupt):
+            return None
+        return line.strip()
+
+
 class LineReader:
-    """Reads lines from a file descriptor without a thread.
+    """Reads lines from a pipe or a file without a thread.
 
     input() in a thread cannot be cancelled, so Ctrl+C would hang until the next Enter.
     """
@@ -205,7 +225,7 @@ async def answer(agent: Agent, question: str, console: Console) -> None:
         console.failed(f"API error: {type(error).__name__}", agent.spent)
 
 
-async def chat(agent: Agent, reader: LineReader, console: Console) -> None:
+async def chat(agent: Agent, reader: Reader, console: Console) -> None:
     console.text(GREETING)
     while True:
         console.prompt()
@@ -234,6 +254,18 @@ def api_client(settings: AssistantSettings) -> anthropic.AsyncAnthropic:
     )
 
 
+def limits(settings: AssistantSettings) -> Limits:
+    return Limits(
+        tokens=settings.max_tokens,
+        steps=settings.max_steps,
+        seconds=settings.max_question_seconds,
+        usd=settings.max_question_usd,
+        tool_result_chars=settings.max_tool_result_chars,
+        compact_keep_questions=settings.compact_keep_questions,
+        compact_min_chars=settings.compact_min_chars,
+    )
+
+
 async def run(settings: AssistantSettings, prices: ModelPrices, *, server_log: TextIO) -> None:
     console = Console(sys.stdout)
     async with (
@@ -249,18 +281,11 @@ async def run(settings: AssistantSettings, prices: ModelPrices, *, server_log: T
             console,
             model=settings.model,
             prices=prices,
-            limits=Limits(
-                tokens=settings.max_tokens,
-                steps=settings.max_steps,
-                seconds=settings.max_question_seconds,
-                usd=settings.max_question_usd,
-                tool_result_chars=settings.max_tool_result_chars,
-                compact_keep_questions=settings.compact_keep_questions,
-                compact_min_chars=settings.compact_min_chars,
-            ),
+            limits=limits(settings),
             prompt_cache=settings.prompt_cache,
         )
-        await chat(agent, LineReader(sys.stdin.fileno()), console)
+        reader = TerminalReader() if sys.stdin.isatty() else LineReader(sys.stdin.fileno())
+        await chat(agent, reader, console)
 
 
 def main() -> None:

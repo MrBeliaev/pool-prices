@@ -26,7 +26,7 @@ repos:
         types: [python]
       - id: mypy
         name: mypy
-        entry: uv run mypy src tests
+        entry: uv run mypy src tests evals
         language: system
         types: [python]
         pass_filenames: false

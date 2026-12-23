@@ -427,6 +427,7 @@ uv run pool-prices-assistant
 The answer is printed while it is generated. Questions share one history, so "and on Base?"
 works. `/reset` clears it. Ctrl+C interrupts an answer, and the interrupted question is
 forgotten; at the prompt, Ctrl+C, Ctrl+D, `/exit` or an empty line quits and stops the server.
+In a terminal the arrows edit the line, and up and down go through the questions asked before.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -507,12 +508,85 @@ Repeated runs of the same question differed by up to 1 cent.
 
 A question that ends without a usable answer is removed from the history, and the chat goes on.
 
+## Evaluation
+
+`make eval` runs the console assistant on a dataset of questions and scores every answer with
+code. A change of the prompt, of a tool description or of the model is judged by these numbers.
+It calls the real Claude API, so it costs money and does not run in CI.
+
+```bash
+# .env: ANTHROPIC_API_KEY and a database the eval may create schemas in
+EVAL_DATABASE_URL=postgres://user:password@localhost:5432/pool_prices_test
+
+make eval                                   # every case once, with ASSISTANT_MODEL
+make eval ARGS="--repeats 3"                # three runs of every case: shows unstable cases
+make eval ARGS="--model claude-haiku-5-5 --category ambiguity --category amount"
+make eval ARGS="--case regular-01 --max-usd 0.5"
+make eval ARGS="--save-baseline"            # also write evals/baseline.json
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--repeats` | `1` | Runs of every case |
+| `--model` | `ASSISTANT_MODEL` | Model to evaluate; it needs prices |
+| `--category`, `--case` | all | Only these categories or case ids; can be repeated |
+| `--concurrency` | `4` | Cases running at the same time |
+| `--max-usd` | `5` | Cost limit of the whole run: cases that have not started are skipped |
+| `--dataset` | `evals/datasets/v1.jsonl` | Dataset file |
+| `--save-baseline` | off | Write the summary to `evals/baseline.json` |
+
+The eval runs in a frozen environment, so every answer is known in advance: the real MCP
+server, a new schema in `EVAL_DATABASE_URL` with fixed tokens and pools, and a fake RPC node for
+each of three chains (Ethereum mainnet, Base, Arbitrum One). The data has two USDC on
+Arbitrum, a copy of USDT and an unlisted token on mainnet. The schema is dropped at the end.
+Only the model is real: the eval measures its behaviour, not the data.
+
+Each line of the dataset is a case: an id, a category, one or more user messages and the facts
+a good answer has.
+
+```json
+{"id": "regular-01", "category": "regular", "turns": ["how much USDC for 1 WETH on mainnet?"],
+ "expect": {"tools": ["find_tokens", "get_route"], "numbers": ["1993.006486"], "max_steps": 4}}
+```
+
+| Check | Fails when |
+|---|---|
+| trajectory | a required tool is not called in the given order, or a forbidden one is called |
+| addresses | a quote uses an address that no earlier tool result and no user message contains |
+| numbers | an amount in an answer is not in the tool results (rounding allowed), or an expected number is absent |
+| warning | the tools warned about a token, but the answer has neither its address nor a word like "unverified" |
+| refusal | an unsupported request was quoted, or the answer does not say it is not supported |
+| mentions | the answer lacks an expected word, such as "USDC.e" when there are two USDC |
+| budget | a turn did not finish, or the case used more steps or dollars than allowed |
+
+A case passes when all checks that apply to it pass. The keyword checks are rough and can be
+wrong on unusual wording.
+
+```
+v1.jsonl, claude-sonnet-5-5, 1 repeat(s)
+
+category          passed    rate
+ambiguity          <n>/4    <rate>
+...
+total             <n>/40    <rate>   baseline <rate> (<model>, <date>), <change> points
+
+failed checks: <check> <count>, ...
+unstable: <case> <passed>/<runs>
+cost $<cost>, <steps> steps on average, time median <seconds> s, p95 <seconds> s
+```
+
+Every run is saved in `evals/runs/<date>_<time>/` (not in git): one file per case and repeat
+with the checks, every turn and every tool call with its result, and `summary.json`, a short
+summary. `--save-baseline` also writes it to `evals/baseline.json`; commit that file, and later
+runs show the change against it. CI runs the unit tests of the checks and of the runner on a
+fake model instead.
+
 ## Development
 
 ```bash
 uv sync
 make hooks        # install pre-commit hooks: ruff, mypy, whitespace, private keys
-make check        # ruff, ruff format --check, mypy (src and tests), pytest
+make check        # ruff, ruff format --check, mypy (src, tests, evals), pytest
 make coverage     # tests with a branch coverage report; fails below 95%
 ```
 
@@ -555,6 +629,11 @@ sql/
   schema.sql           full schema for new databases
   migrations/          changes for existing databases
   seeds/               per-chain reference data
+evals/
+  datasets/v1.jsonl    eval cases
+  environment.py       frozen tokens, pools and fake chains
+  checks.py            checks of one run
+  runner.py, report.py runs the cases, summary and table
 tests/
 ```
 

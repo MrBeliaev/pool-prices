@@ -18,6 +18,9 @@ wheels/
 notes/
 scripts/
 
+# Eval runs: the full record of every case
+evals/runs/
+
 # Coverage reports
 .coverage
 coverage.xml

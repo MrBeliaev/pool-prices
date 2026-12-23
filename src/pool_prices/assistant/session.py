@@ -4,6 +4,7 @@ import sys
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TextIO
 
 from mcp import Client, StdioServerParameters
@@ -153,10 +154,10 @@ def _is_gone(error: Exception) -> bool:
     return not isinstance(error, TimeoutError)
 
 
-def stdio_server(env: Mapping[str, str], errlog: TextIO) -> Any:
+def stdio_server(env: Mapping[str, str], errlog: TextIO, cwd: Path | None = None) -> Any:
     """Transport that runs the project's MCP server as a child process."""
     parameters = StdioServerParameters(
-        command=sys.executable, args=["-m", "pool_prices.mcp_server"], env=dict(env)
+        command=sys.executable, args=["-m", "pool_prices.mcp_server"], env=dict(env), cwd=cwd
     )
     return stdio_client(parameters, errlog=errlog)
 

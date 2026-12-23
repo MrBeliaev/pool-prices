@@ -825,6 +825,9 @@ async def test_run_connects_the_parts(
         def fileno(self) -> int:
             return read_end
 
+        def isatty(self) -> bool:
+            return False
+
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
     monkeypatch.setattr(cli, "api_client", lambda settings: api.client())
     monkeypatch.setattr(cli, "stdio_server", lambda env, log: small_server())
