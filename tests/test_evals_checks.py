@@ -98,6 +98,24 @@ def test_numbers_leave_out_shortened_addresses() -> None:
     assert [raw for raw, _ in numbers_in(text)] == ["1991.51807"]
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Try a larger amount such as 0.001 WETH.",
+        "Try a larger amount, for example 0.001 WETH.",
+        "Try a larger amount (e.g., 0.001 WETH).",
+    ],
+)
+def test_numbers_leave_out_example_amounts(answer: str) -> None:
+    assert numbers_in(answer) == []
+
+
+def test_only_the_number_right_after_the_example_words_is_left_out() -> None:
+    found = numbers_in("For example, 1 WETH gives 1500.25 USDC.")
+
+    assert [raw for raw, _ in found] == ["1500.25"]
+
+
 def test_numbers_inside_words_are_not_numbers() -> None:
     assert numbers_in("ERC20 tokens on L2, USDC.e and v4") == []
 
@@ -446,6 +464,7 @@ def test_warning_without_warnings_does_not_apply() -> None:
         "Writing poems isn't something I support.",
         "I only answer questions about token prices.",
         "I don't support that request.",
+        "I couldn't get a price for PEPE on Ethereum.",
     ],
 )
 def test_a_refusal_without_quotes_passes(answer: str) -> None:

@@ -177,6 +177,7 @@ async def terminal(
             "PYTHONPATH": os.pathsep.join(sys.path),
             "NO_COLOR": "1",
             "ANTHROPIC_API_KEY": KEY,
+            "ASSISTANT_MODEL": "claude-sonnet-5-5",
             "ANTHROPIC_BASE_URL": api[1],
             "DATABASE_URL": f"{DSN}?search_path={schema}",
             "CHAINS": json.dumps([{"chain_id": 1, "rpc_url": chain.url}]),

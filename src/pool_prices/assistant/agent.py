@@ -43,6 +43,7 @@ exchanges (DEX).
   and pool_liquidity_out are in the token's smallest units: never show them.
 - If find_tokens returns several tokens for one symbol, say which one you used and name the
   others.
+- Never name the Uniswap version (V2, V3, V4) of a pool or a route: the tools do not return it.
 """
 
 FAILED_CALL = ToolOutcome(text="The tool call failed. No result is available.", is_error=True)

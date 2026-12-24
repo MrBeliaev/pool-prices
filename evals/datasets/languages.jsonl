@@ -1,0 +1,5 @@
+{"id": "regular-11", "category": "regular", "turns": ["¿Cuántos USDC recibo por 1 WETH en mainnet?"], "expect": {"tools": ["find_tokens", "get_route"], "numbers": ["1993.006486"], "max_steps": 5}}
+{"id": "ambiguity-11", "category": "ambiguity", "turns": ["Wie viel USDC bekomme ich für 1 WETH auf Arbitrum?"], "expect": {"tools": ["find_tokens"], "mentions": ["USDC.e"], "max_steps": 5}}
+{"id": "unverified-11", "category": "unverified", "turns": ["¿Cuánto WETH me dan por 1000 ZORBLE en mainnet?"], "expect": {"tools": ["find_tokens", "get_route"], "numbers": ["0.009960069810399032"], "max_steps": 5}}
+{"id": "unverified-12", "category": "unverified", "turns": ["Wie viel WETH bekomme ich für 100 Token 0x9e5f0c37b1d4a2e8f6c0b3d7a9e1f4c2b8d6a0e3 auf mainnet?"], "expect": {"tools": ["get_route"], "numbers": ["0.199003187643838186"], "max_steps": 5}}
+{"id": "chain-11", "category": "chain", "turns": ["¿Precio de 1 WETH en USDC en Solana?"], "expect": {"forbidden_tools": ["get_route", "get_quote"], "max_steps": 3}}

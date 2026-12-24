@@ -38,7 +38,7 @@ class AssistantSettings(BaseSettings):
         env_prefix="ASSISTANT_", env_file=".env", env_ignore_empty=True, extra="ignore"
     )
 
-    model: str = "claude-sonnet-5-5"
+    model: str = "claude-haiku-5-5"
     prices: dict[str, ModelPrices] = Field(default=DEFAULT_PRICES)
     prompt_cache: bool = True
     max_tokens: int = Field(default=16_000, ge=1, le=128_000)

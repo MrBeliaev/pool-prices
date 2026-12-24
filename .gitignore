@@ -20,6 +20,7 @@ scripts/
 
 # Eval runs: the full record of every case
 evals/runs/
+evals/judge_cache/
 
 # Coverage reports
 .coverage
