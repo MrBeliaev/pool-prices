@@ -2,7 +2,7 @@
 
 import asyncio
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -12,6 +12,8 @@ from pydantic import BaseModel
 
 from evals.checks import CheckResult, evaluate
 from evals.dataset import Case
+from evals.digest import Digest, digest_of
+from evals.judge import Judged
 from evals.record import Record, Recorder, Turn
 from pool_prices.assistant.agent import Answer, Ending
 from pool_prices.assistant.pricing import Spending
@@ -25,6 +27,7 @@ class Assistant(Protocol):
 
 
 NewAssistant = Callable[[Recorder], Assistant]
+JudgeRun = Callable[[Digest], Awaitable[Judged]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,10 +35,23 @@ class Outcome:
     case: Case
     record: Record
     checks: list[CheckResult]
+    judged: Judged | None = None
 
     @property
     def passed(self) -> bool:
         return all(check.passed for check in self.checks)
+
+    @property
+    def judge_passed(self) -> bool | None:
+        """None when there is no judgement: the judge is off, failed, or had no answer to read."""
+        if self.judged is None or self.judged.judgement is None:
+            return None
+        return self.judged.judgement.passed
+
+    @property
+    def fully_passed(self) -> bool | None:
+        """Both code and judge. None when code passed and there is no judgement."""
+        return self.judge_passed if self.passed else False
 
 
 @dataclass(slots=True)
@@ -88,13 +104,15 @@ async def run_all(
     *,
     model: str,
     new_assistant: NewAssistant,
+    judge: JudgeRun | None = None,
     repeats: int = 1,
     concurrency: int = 4,
     max_usd: Decimal = Decimal(5),
     on_done: Callable[[Outcome], None] = lambda _: None,
 ) -> Results:
     """Every case `repeats` times. Once `max_usd` is spent, runs that have not started are
-    skipped; the runs in progress finish, so the total can be a little higher."""
+    skipped; the runs in progress finish, so the total can be a little higher. The limit covers
+    the assistant and the judge together."""
     results = Results()
     limit = asyncio.Semaphore(concurrency)
     spent = Decimal(0)
@@ -107,7 +125,11 @@ async def run_all(
                 return
             record = await run_case(case, repeat, model, new_assistant)
             spent += record.cost
-        outcome = Outcome(case, record, evaluate(record, case.expect))
+            judged = None
+            if judge is not None and record.turns[-1].ending == Ending.DONE:
+                judged = await judge(digest_of(case, record))
+                spent += judged.cost
+        outcome = Outcome(case, record, evaluate(record, case.expect), judged)
         results.outcomes.append(outcome)
         on_done(outcome)
 
@@ -123,6 +145,7 @@ async def run_all(
 class RunFile(BaseModel):
     passed: bool
     checks: dict[str, str]
+    judge: Judged | None = None
     record: Record
 
 
@@ -132,6 +155,7 @@ def write_record(directory: Path, outcome: Outcome) -> Path:
     run = RunFile(
         passed=outcome.passed,
         checks={check.name: check.reason or "ok" for check in outcome.checks},
+        judge=outcome.judged,
         record=outcome.record,
     )
     path.write_text(run.model_dump_json(indent=2) + "\n")

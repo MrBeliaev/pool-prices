@@ -1,12 +1,12 @@
 {
   "dataset": "v1.jsonl",
-  "model": "claude-sonnet-5-5",
-  "date": "2026-12-22",
+  "model": "claude-haiku-5-5",
+  "date": "2026-12-23",
   "repeats": 3,
   "total": {
-    "passed": 119,
+    "passed": 118,
     "runs": 120,
-    "rate": 0.9916666666666667
+    "rate": 0.9833333333333333
   },
   "categories": {
     "regular": {
@@ -25,9 +25,9 @@
       "rate": 1.0
     },
     "unsupported": {
-      "passed": 12,
+      "passed": 11,
       "runs": 12,
-      "rate": 1.0
+      "rate": 0.9166666666666666
     },
     "unverified": {
       "passed": 15,
@@ -40,9 +40,9 @@
       "rate": 1.0
     },
     "amount": {
-      "passed": 12,
+      "passed": 11,
       "runs": 12,
-      "rate": 1.0
+      "rate": 0.9166666666666666
     },
     "dialog": {
       "passed": 9,
@@ -50,20 +50,154 @@
       "rate": 1.0
     },
     "offtopic": {
-      "passed": 8,
+      "passed": 9,
       "runs": 9,
-      "rate": 0.8888888888888888
+      "rate": 1.0
     }
   },
   "check_failures": {
-    "refusal": 1
+    "budget": 1,
+    "numbers": 1
   },
   "unstable": {
-    "offtopic-02": "2/3"
+    "unsupported-04": "2/3",
+    "amount-03": "2/3"
   },
   "skipped": 0,
-  "cost_usd": "0.9876080",
-  "mean_steps": 3.225,
-  "median_seconds": 4.6033076149760745,
-  "p95_seconds": 7.972429896122776
+  "cost_usd": "0.071880745",
+  "mean_steps": 3.05,
+  "median_seconds": 3.6128340935101733,
+  "p95_seconds": 6.052857417031191,
+  "judge": {
+    "model": "claude-sonnet-5-5",
+    "rubric": 2,
+    "total": {
+      "passed": 120,
+      "runs": 120,
+      "rate": 1.0
+    },
+    "full": {
+      "passed": 118,
+      "runs": 120,
+      "rate": 0.9833333333333333
+    },
+    "categories": {
+      "regular": {
+        "passed": 30,
+        "runs": 30,
+        "rate": 1.0
+      },
+      "symbol": {
+        "passed": 12,
+        "runs": 12,
+        "rate": 1.0
+      },
+      "ambiguity": {
+        "passed": 12,
+        "runs": 12,
+        "rate": 1.0
+      },
+      "unsupported": {
+        "passed": 12,
+        "runs": 12,
+        "rate": 1.0
+      },
+      "unverified": {
+        "passed": 15,
+        "runs": 15,
+        "rate": 1.0
+      },
+      "chain": {
+        "passed": 9,
+        "runs": 9,
+        "rate": 1.0
+      },
+      "amount": {
+        "passed": 12,
+        "runs": 12,
+        "rate": 1.0
+      },
+      "dialog": {
+        "passed": 9,
+        "runs": 9,
+        "rate": 1.0
+      },
+      "offtopic": {
+        "passed": 9,
+        "runs": 9,
+        "rate": 1.0
+      }
+    },
+    "full_categories": {
+      "regular": {
+        "passed": 30,
+        "runs": 30,
+        "rate": 1.0
+      },
+      "symbol": {
+        "passed": 12,
+        "runs": 12,
+        "rate": 1.0
+      },
+      "ambiguity": {
+        "passed": 12,
+        "runs": 12,
+        "rate": 1.0
+      },
+      "unsupported": {
+        "passed": 11,
+        "runs": 12,
+        "rate": 0.9166666666666666
+      },
+      "unverified": {
+        "passed": 15,
+        "runs": 15,
+        "rate": 1.0
+      },
+      "chain": {
+        "passed": 9,
+        "runs": 9,
+        "rate": 1.0
+      },
+      "amount": {
+        "passed": 11,
+        "runs": 12,
+        "rate": 0.9166666666666666
+      },
+      "dialog": {
+        "passed": 9,
+        "runs": 9,
+        "rate": 1.0
+      },
+      "offtopic": {
+        "passed": 9,
+        "runs": 9,
+        "rate": 1.0
+      }
+    },
+    "criteria": {
+      "faithfulness": {
+        "yes": 117,
+        "n/a": 3
+      },
+      "warning": {
+        "n/a": 108,
+        "yes": 12
+      },
+      "ambiguity": {
+        "n/a": 109,
+        "yes": 11
+      },
+      "clarity": {
+        "yes": 120
+      }
+    },
+    "unstable": {
+      "unsupported-04": "2/3",
+      "amount-03": "2/3"
+    },
+    "errors": 0,
+    "cached": 3,
+    "cost_usd": "0.4299911"
+  }
 }

@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test coverage check eval hooks migrate up down docker-build docker-run
+.PHONY: install lint format typecheck test coverage check eval calibrate hooks migrate up down docker-build docker-run
 
 install:
 	uv sync
@@ -27,6 +27,11 @@ check:
 # Costs money: runs the dataset against the real model. Options: make eval ARGS="--repeats 3"
 eval:
 	uv run python -m evals $(ARGS)
+
+# Costs money: compares the LLM judge with the labels in evals/calibration. ARGS=label: free,
+# asks for the labels
+calibrate:
+	uv run python -m evals.calibrate $(ARGS)
 
 hooks:
 	uv run pre-commit install

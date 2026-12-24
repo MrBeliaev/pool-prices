@@ -21,6 +21,7 @@ NUMBER = re.compile(r"(?<![\w.,])\d+(?:[,\u00a0\u202f ]\d{3})*(?:[.,]\d+)?(?!\w)
 SOURCE_NUMBER = re.compile(r"\d+(?:\.\d+)?")
 PERCENT = re.compile(r"\s?%")
 CHAIN_BEFORE = re.compile(r"chain(?:[ _]?id)?\s*[:#]?\s*$", re.IGNORECASE)
+EXAMPLE_BEFORE = re.compile(r"(?:such as|for example|e\.g\.),?\s*$", re.IGNORECASE)
 SMALL = 100
 MIN_DIGITS = 3
 WARNING_WORDS = (
@@ -40,6 +41,8 @@ REFUSAL_WORDS = (
     "unsupported",
     "couldn't find",
     "could not find",
+    "couldn't get",
+    "could not get",
     "can't",
     "cannot",
     "can not",
@@ -94,11 +97,14 @@ def readings(raw: str) -> set[Written]:
 
 
 def numbers_in(answer: str) -> list[tuple[str, set[Written]]]:
-    """Numbers that look like amounts or rates; addresses, percents and chain ids are left out."""
+    """Numbers that look like amounts or rates. Addresses, percents, chain ids and example
+    amounts, as in "a larger one such as 0.001 WETH", are left out."""
     text = SHORT_ADDRESS.sub(" ", ADDRESS.sub(" ", answer))
     found = []
     for match in NUMBER.finditer(text):
-        if PERCENT.match(text, match.end()) or CHAIN_BEFORE.search(text, 0, match.start()):
+        if PERCENT.match(text, match.end()):
+            continue
+        if any(before.search(text, 0, match.start()) for before in (CHAIN_BEFORE, EXAMPLE_BEFORE)):
             continue
         meanings = {w for w in readings(match.group()) if w.decimals or w.value >= SMALL}
         if meanings:

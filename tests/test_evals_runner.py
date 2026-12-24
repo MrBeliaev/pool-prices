@@ -35,6 +35,7 @@ from tests.assistant_fakes import (
     sse,
     text,
 )
+from tests.evals_fakes import judgement_json
 
 DSN = os.environ.get("TEST_DATABASE_URL")
 FOUND_WETH = ToolOutcome(json.dumps({"tokens": [{"address": WETH.address}]}))
@@ -293,6 +294,8 @@ class FakeModel:
     async def handle(self, request: web.Request) -> web.StreamResponse:
         body = await request.json()
         self.requests.append(body)
+        if not body.get("stream"):
+            return web.json_response(reply(text(judgement_json(clarity="no"))))
         results = [b for b in body["messages"][-1]["content"] if b["type"] == "tool_result"]
         if not results:
             content = [
@@ -326,24 +329,40 @@ async def fake_model(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[FakeModel
 
 
 @pytest.mark.skipif(DSN is None, reason="TEST_DATABASE_URL is not set")
+@pytest.mark.parametrize("flags", [[], ["--no-judge"]], ids=["judge", "no judge"])
 async def test_an_eval_runs_the_real_server_in_the_frozen_environment(
-    fake_model: FakeModel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake_model: FakeModel, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
 ) -> None:
     assert DSN is not None
-    monkeypatch.setattr(cli, "RUNS", tmp_path)
+    monkeypatch.setattr(cli, "RUNS", tmp_path / "runs")
+    monkeypatch.setattr(cli, "JUDGE_CACHE", tmp_path / "cache")
     settings = AssistantSettings(_env_file=None, anthropic_api_key=KEY)
-    args = cli.parse_args(["--case", "regular-01", "--repeats", "2", "--concurrency", "1"])
+    argv = ["--case", "regular-01", "--repeats", "2", "--concurrency", "1"]
+    args = cli.parse_args([*argv, *flags])
     cases = cli.select(load_cases(cli.DATASET), args.category, args.case)
 
     summary = await cli.evaluate(args, settings, DSN, cases, "claude-sonnet-5-5", PRICES)
 
     assert summary.total == Score(passed=2, runs=2) and summary.repeats == 2
-    names, run, saved = saved_run(tmp_path)
+    names, run, saved = saved_run(tmp_path / "runs")
     assert names == ["regular-01.1.json", "regular-01.2.json", "server.log", "summary.json"]
     assert run.checks == {k: "ok" for k in ("trajectory", "addresses", "numbers", "budget")}
     assert run.record.answer == "1 WETH = 1993.006486 USDC."
     assert USDC.address in run.record.events[2].arguments.values()
     assert saved == summary
+    judge_requests = [body for body in fake_model.requests if not body.get("stream")]
+    if flags:
+        assert summary.judge is None and run.judge is None and judge_requests == []
+        assert "judge" not in render(summary)
+        return
+    assert summary.judge is not None and run.judge is not None
+    assert run.judge.judgement is not None
+    assert run.judge.judgement.clarity.reason == "because of clarity"
+    assert summary.judge.total == summary.judge.full == Score(passed=0, runs=2)
+    # The second answer is the same, so its judgement comes from the cache.
+    assert (len(judge_requests), summary.judge.cached) == (1, 1)
+    # Production prices: 10 input and 5 output tokens of the judge model.
+    assert summary.judge.cost_usd == run.judge.cost == Decimal("0.00007")
 
 
 def saved_run(runs: Path) -> tuple[list[str], RunFile, Summary]:

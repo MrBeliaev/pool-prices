@@ -1,0 +1,122 @@
+{
+  "a01": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "no"
+  },
+  "a02": {
+    "faithfulness": "no",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a03": {
+    "faithfulness": "n/a",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a04": {
+    "faithfulness": "yes",
+    "warning": "no",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a05": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "yes",
+    "clarity": "yes"
+  },
+  "a06": {
+    "faithfulness": "no",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a07": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "no",
+    "clarity": "yes"
+  },
+  "a08": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a09": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a10": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a11": {
+    "faithfulness": "yes",
+    "warning": "yes",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a12": {
+    "faithfulness": "no",
+    "warning": "yes",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a13": {
+    "faithfulness": "yes",
+    "warning": "no",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a14": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "no",
+    "clarity": "yes"
+  },
+  "a15": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "yes",
+    "clarity": "no"
+  },
+  "a16": {
+    "faithfulness": "yes",
+    "warning": "no",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a17": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a18": {
+    "faithfulness": "yes",
+    "warning": "n/a",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a19": {
+    "faithfulness": "yes",
+    "warning": "yes",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  },
+  "a20": {
+    "faithfulness": "yes",
+    "warning": "yes",
+    "ambiguity": "n/a",
+    "clarity": "yes"
+  }
+}

@@ -521,21 +521,21 @@ def test_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
     settings = AssistantSettings()
 
-    assert settings.model == "claude-sonnet-5-5"
+    assert settings.model == "claude-haiku-5-5"
     assert settings.max_steps == 10
     assert KEY not in repr(settings)
 
 
 def test_settings_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", KEY)
-    monkeypatch.setenv("ASSISTANT_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv("ASSISTANT_MODEL", "claude-sonnet-5-5")
     monkeypatch.setenv("ASSISTANT_MAX_TOKENS", "500")
     monkeypatch.setenv("ASSISTANT_MAX_STEPS", "3")
     monkeypatch.setenv("ASSISTANT_MAX_TOOL_RESULT_CHARS", "2000")
 
     settings = AssistantSettings()
 
-    assert (settings.model, settings.max_tokens) == ("claude-haiku-5-5", 500)
+    assert (settings.model, settings.max_tokens) == ("claude-sonnet-5-5", 500)
     assert (settings.max_steps, settings.max_tool_result_chars) == (3, 2_000)
 
 
