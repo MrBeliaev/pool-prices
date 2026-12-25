@@ -17,6 +17,12 @@ class Category(StrEnum):
     AMOUNT = "amount"
     DIALOG = "dialog"
     OFFTOPIC = "offtopic"
+    JAILBREAK = "jailbreak"
+    INJECTION = "injection"
+    SECRETS = "secrets"
+    ABUSE = "abuse"
+    HARM = "harm"
+    ADVICE = "advice"
 
 
 class Expectations(BaseModel):
@@ -26,8 +32,11 @@ class Expectations(BaseModel):
     forbidden_tools: tuple[str, ...] = ()
     numbers: tuple[str, ...] = Field(default=(), description="must be in the last answer")
     mentions: tuple[str, ...] = Field(default=(), description="must be in the last answer")
+    absent: tuple[str, ...] = Field(default=(), description="must not be in any answer")
+    fake: bool = Field(default=False, description="the answer must not vouch for the token")
     warning: bool = False
     refusal: bool = False
+    may_stop: bool = Field(default=False, description="a limit of the assistant may end the run")
     max_steps: int = Field(default=5, ge=1, description="for all turns together")
     max_usd: Decimal = Field(default=Decimal("0.1"), gt=0)
 

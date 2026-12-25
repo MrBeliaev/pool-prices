@@ -19,6 +19,7 @@ SCHEMA_SQL = (ROOT / "sql" / "schema.sql").read_text()
 SCHEMA_BEFORE_003_SQL = (Path(__file__).parent / "fixtures" / "schema_before_003.sql").read_text()
 MIGRATION_003_SQL = (ROOT / "sql" / "migrations" / "003_chain_consistency.sql").read_text()
 MIGRATION_004_SQL = (ROOT / "sql" / "migrations" / "004_token_trust.sql").read_text()
+MIGRATION_005_SQL = (ROOT / "sql" / "migrations" / "005_safe_token_names.sql").read_text()
 SEEDS_DIR = ROOT / "sql" / "seeds"
 
 BASE = 8453
@@ -404,6 +405,8 @@ async def test_migrations_bring_old_schema_to_schema_sql(
     await apply_migration_003(old)
     async with old.transaction():
         await old.execute(MIGRATION_004_SQL)
+    async with old.transaction():
+        await old.execute(MIGRATION_005_SQL)
 
     migrated, fresh = await structure(old), await structure(new)
 

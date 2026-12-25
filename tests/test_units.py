@@ -29,7 +29,8 @@ def test_parse_units_rejects_malformed_amounts(text: str) -> None:
 
 
 def test_parse_units_rejects_more_decimals_than_the_token_has() -> None:
-    with pytest.raises(ValueError, match="this token has 6"):
+    # The model used to replace such an amount with the smallest one and quote it
+    with pytest.raises(ValueError, match=r"this token has 6\. Do not change the amount"):
         parse_units("1.0000001", 6)
 
 

@@ -523,3 +523,16 @@ def test_tokens_by_chain_reads_entries_in_the_coingecko_format() -> None:
             ListedToken(C, "MPRD", 6, "Maya Preferred (MPRD)"),
         ]
     }
+
+
+async def test_sync_cleans_the_names_of_a_list(
+    db: asyncpg.Connection, lists: dict[str, Any]
+) -> None:
+    """The same function as on insert, for the list and for the tokens that take a name from it."""
+    lists[str(UNI.url)] = [entry(A, name="Coin <b>`x`</b> https://evil.example")]
+    await add_token(db, A)
+
+    await run_sync(db, [UNI])
+
+    assert await db.fetchval("SELECT name FROM listed_tokens") == "Coin x"
+    assert await db.fetchval("SELECT name FROM tokens") == "Coin x"

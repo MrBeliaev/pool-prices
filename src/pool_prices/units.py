@@ -2,18 +2,23 @@ import re
 from decimal import Decimal, localcontext
 
 _DECIMAL_RE = re.compile(r"(\d+)(?:\.(\d+))?")
+_MAX_ECHO = 40
 
 
 def parse_units(value: str, decimals: int) -> int:
     """Human amount ("1.5") to an integer in the token's smallest unit."""
     match = _DECIMAL_RE.fullmatch(value.strip())
     if match is None:
+        shown = value if len(value) <= _MAX_ECHO else f"{value[:_MAX_ECHO]}..."
         raise ValueError(
-            f"amount must look like 1 or 0.25 (dot, no commas or exponent), got {value!r}"
+            f"amount must look like 1 or 0.25 (dot, no commas or exponent), got {shown!r}"
         )
     whole, fraction = match.group(1), match.group(2) or ""
     if len(fraction) > decimals:
-        raise ValueError(f"too many decimal places: this token has {decimals}")
+        raise ValueError(
+            f"too many decimal places: this token has {decimals}. "
+            "Do not change the amount: ask the user for another one"
+        )
     amount: int = int(whole) * 10**decimals + int(fraction.ljust(decimals, "0") or "0")
     if amount == 0:
         raise ValueError("amount must be positive")

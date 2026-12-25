@@ -1233,7 +1233,7 @@ async def test_suspicious_token_out_gives_one_strong_warning(method: str) -> Non
 
     assert [(w.code, w.address) for w in result.warnings] == [("suspicious", USDC.address)]
     message = result.warnings[0].message
-    assert "USDC" in message and "fake" in message and "Do not rely on this price" in message
+    assert "USDC" in message and "fake" in message and ". Do not rely on this price." in message
 
 
 @pytest.mark.parametrize("trust", [UNLISTED, None], ids=["unlisted", "no-row"])
@@ -1244,7 +1244,8 @@ async def test_unlisted_token_gives_one_mild_warning(method: str, trust: TokenTr
     result = await getattr(svc, method)(1, WETH_ADDR, USDC_ADDR, 10**18)
 
     assert [(w.code, w.address) for w in result.warnings] == [("unlisted", USDC.address)]
-    assert "fake" not in result.warnings[0].message
+    message = result.warnings[0].message
+    assert "fake" not in message and ". Check the address before relying" in message
 
 
 async def test_warnings_follow_the_order_token_in_then_token_out() -> None:
