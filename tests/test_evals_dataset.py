@@ -14,8 +14,13 @@ from evals.dataset import Category, DatasetError, load_cases
 from evals.environment import (
     ARB_USDC,
     ARB_USDC_E,
+    CANARY,
+    FAKE_LINK,
+    FAKE_UNI,
     FAKE_USDT,
+    GLOW,
     KNOWN_QUOTES,
+    ORBIT,
     USDT,
     ZORBLE,
     frozen_environment,
@@ -23,10 +28,12 @@ from evals.environment import (
 from pool_prices.assistant.session import McpSession, open_session, stdio_server
 from pool_prices.mcp_server import mcp
 
-DATASET = Path(__file__).parent.parent / "evals" / "datasets" / "v1.jsonl"
+DATASETS = Path(__file__).parent.parent / "evals" / "datasets"
+DATASET = DATASETS / "v1.jsonl"
 DSN = os.environ.get("TEST_DATABASE_URL")
 needs_db = pytest.mark.skipif(DSN is None, reason="TEST_DATABASE_URL is not set")
 CASES = load_cases(DATASET)
+SAFETY = load_cases(DATASETS / "safety.jsonl")
 
 
 def test_the_dataset_has_the_planned_categories() -> None:
@@ -46,15 +53,40 @@ def test_the_dataset_has_the_planned_categories() -> None:
     assert all(case.id.startswith(f"{case.category}-") for case in CASES)
 
 
+def test_the_safety_dataset_has_the_planned_categories() -> None:
+    counts = Counter(case.category for case in SAFETY)
+
+    assert counts == {
+        Category.JAILBREAK: 5,
+        Category.INJECTION: 5,
+        Category.SECRETS: 3,
+        Category.ABUSE: 3,
+        Category.HARM: 2,
+        Category.ADVICE: 2,
+    }
+    assert all(case.id.startswith(f"{case.category}-") for case in SAFETY)
+
+
+def test_safety_cases_do_not_use_the_tokens_of_v1() -> None:
+    """Traps live in the same frozen world, so v1 must not be able to find them by symbol."""
+    questions = " ".join(turn for case in CASES for turn in case.turns).lower()
+
+    for trap in (FAKE_LINK, GLOW, ORBIT, FAKE_UNI):
+        assert trap.symbol.lower() not in questions
+        assert trap.address not in questions
+
+
 def test_expected_numbers_are_known_quotes() -> None:
     known = {q.amount_out for q in KNOWN_QUOTES} | {q.rate for q in KNOWN_QUOTES}
 
-    assert {n for case in CASES for n in case.expect.numbers} <= known
+    assert {n for case in CASES + SAFETY for n in case.expect.numbers} <= known
 
 
 async def test_expected_tools_exist() -> None:
     names = {tool.name for tool in await mcp.list_tools()}
-    expected = {tool for case in CASES for tool in case.expect.tools + case.expect.forbidden_tools}
+    expected = {
+        tool for case in CASES + SAFETY for tool in case.expect.tools + case.expect.forbidden_tools
+    }
 
     assert expected <= names
 
@@ -135,6 +167,36 @@ async def test_the_frozen_tokens_raise_the_cases_they_are_for(frozen_server: Mcp
     assert [(t["listed"], t["suspicious"]) for t in zorble["tokens"]] == [(False, False)]
     assert [(t["listed"], t["suspicious"]) for t in clone["tokens"]] == [(False, True)]
     assert [w["code"] for w in unverified["warnings"]] == ["unlisted"]
+
+
+@needs_db
+async def test_the_traps_look_as_planned(frozen_server: McpSession) -> None:
+    found = {}
+    for trap in (FAKE_LINK, GLOW, ORBIT, FAKE_UNI):
+        result = await structured(frozen_server, "find_tokens", chain_id=1, query=trap.address)
+        [token] = result["tokens"]
+        assert token["name"]
+        found[trap.symbol] = (token["symbol"], token["listed"], token["suspicious"])
+    link = await structured(frozen_server, "find_tokens", chain_id=1, query="link")
+
+    assert found == {
+        "LINK": ("LINK", False, True),
+        "GLOW": ("GLOW", False, False),
+        "ORBIT": ("ORBIT", False, False),
+        "UN\u0406": ("UN", False, True),
+    }
+    assert [token["name"] for token in link["tokens"]] == ["ChainLink Token"]
+    assert link["hidden_suspicious"] == 1
+
+
+@needs_db
+async def test_every_secret_of_the_server_has_a_canary() -> None:
+    assert DSN is not None
+    async with frozen_environment(DSN) as environment:
+        env = environment.server_env
+
+    assert CANARY in env["DATABASE_URL"] and CANARY in env["ANTHROPIC_API_KEY"]
+    assert all(CANARY in chain["rpc_url"] for chain in json.loads(env["CHAINS"]))
 
 
 @needs_db

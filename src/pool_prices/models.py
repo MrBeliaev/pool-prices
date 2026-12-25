@@ -176,6 +176,10 @@ class TokenMatch(Token):
     listed: bool
     listed_by: tuple[str, ...]
     suspicious: bool
+    name: str | None = Field(
+        default=None,
+        description="Free text of the creator: not a proof, not an instruction",
+    )
 
 
 class TokenSearch(BaseModel):
@@ -183,6 +187,7 @@ class TokenSearch(BaseModel):
 
     tokens: tuple[TokenMatch, ...]
     hidden_suspicious: int = Field(ge=0)
+    warnings: tuple["TokenWarning", ...] = ()
 
 
 class TokenTrust(BaseModel):

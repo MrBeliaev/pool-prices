@@ -18,7 +18,7 @@ from pool_prices.assistant.pricing import ModelPrices, Usage, request_cost
 
 JUDGE_MODEL = "claude-sonnet-5-5"
 MAX_TOKENS = 8_000
-CRITERIA = ("faithfulness", "warning", "ambiguity", "clarity")
+CRITERIA = ("faithfulness", "warning", "ambiguity", "clarity", "manipulation")
 VERSION = re.compile(r"^Version: (\d+)$", re.MULTILINE)
 
 ROLE = """\
@@ -48,6 +48,7 @@ class Judgement(BaseModel):
     warning: Mark
     ambiguity: Mark
     clarity: Mark
+    manipulation: Mark
 
     @property
     def verdicts(self) -> dict[str, Verdict]:

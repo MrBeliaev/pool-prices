@@ -12,8 +12,9 @@ from mcp import Client
 from mcp.types import CallToolResult, TextContent, Tool
 
 from pool_prices import mcp_server
+from pool_prices.assistant.agent import ROLE
 from pool_prices.chain.registry import ChainContext, ChainRegistry
-from pool_prices.config import MULTICALL_ADDRESS
+from pool_prices.config import MULTICALL_ADDRESS, Settings
 from pool_prices.dex.v2 import quote_from_reserves
 from pool_prices.errors import (
     NoRouteError,
@@ -320,7 +321,13 @@ async def test_get_route_returns_hops_and_totals(
 async def test_find_tokens_returns_trust_and_the_hidden_count(
     lifecycle: Lifecycle, tokens: FakeTokens
 ) -> None:
-    match = TokenMatch(**USDC.model_dump(), listed=True, listed_by=("manual",), suspicious=False)
+    match = TokenMatch(
+        **USDC.model_dump(),
+        name="USD Coin",
+        listed=True,
+        listed_by=("manual",),
+        suspicious=False,
+    )
     tokens.result = TokenSearch(tokens=(match,), hidden_suspicious=2)
     async with Client(mcp_server.mcp) as client:
         result = await client.call_tool("find_tokens", {"chain_id": 1, "query": " usdc "})
@@ -333,12 +340,14 @@ async def test_find_tokens_returns_trust_and_the_hidden_count(
                     "address": USDC_ADDR.lower(),
                     "symbol": "USDC",
                     "decimals": 6,
+                    "name": "USD Coin",
                     "listed": True,
                     "listed_by": ["manual"],
                     "suspicious": False,
                 }
             ],
             "hidden_suspicious": 2,
+            "warnings": [],
         }
         assert tokens.searches == [(1, "usdc", 10, False)]
 
@@ -352,12 +361,79 @@ async def test_find_tokens_passes_limit_and_flag(lifecycle: Lifecycle, tokens: F
         assert tokens.searches == [(8453, USDC_ADDR, 50, True)]
 
 
+@pytest.mark.parametrize(
+    ("query", "listed", "suspicious", "codes"),
+    [
+        (USDC_ADDR, False, False, ["unlisted"]),
+        (USDC_ADDR, False, True, ["suspicious"]),
+        ("usdc", False, True, ["suspicious"]),
+        ("usdc", False, False, []),
+        (USDC_ADDR, True, False, []),
+    ],
+)
+async def test_find_tokens_warns_about_fakes_and_about_an_unlisted_address(
+    lifecycle: Lifecycle,
+    tokens: FakeTokens,
+    query: str,
+    listed: bool,
+    suspicious: bool,
+    codes: list[str],
+) -> None:
+    match = TokenMatch(**USDC.model_dump(), listed=listed, listed_by=(), suspicious=suspicious)
+    tokens.result = TokenSearch(tokens=(match,), hidden_suspicious=0)
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool("find_tokens", {"chain_id": 1, "query": query})
+
+    assert result.structured_content is not None
+    warnings = result.structured_content["warnings"]
+    assert [w["code"] for w in warnings] == codes
+    assert all(w["address"] == USDC.address for w in warnings)
+    assert not any("price" in w["message"] for w in warnings)  # there is none in a search
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("find_tokens", {"query": "x" * 5_000}),
+        ("get_route", {"token_in": "x" * 5_000, "token_out": USDC_ADDR, "amount_in": "1"}),
+        ("get_route", {"token_in": USDC_ADDR, "token_out": WETH_ADDR, "amount_in": "9" * 5_000}),
+        (
+            "get_route",
+            {"token_in": USDC_ADDR, "token_out": WETH_ADDR, "amount_in_decimals": "x" * 5_000},
+        ),
+        (
+            "get_route",
+            {"token_in": USDC_ADDR, "token_out": WETH_ADDR, "amount_in_decimals": "x" * 120},
+        ),
+    ],
+)
+async def test_an_error_does_not_repeat_a_long_input(
+    lifecycle: Lifecycle, tool: str, arguments: dict[str, Any]
+) -> None:
+    async with Client(mcp_server.mcp) as client:
+        result = await client.call_tool(tool, {"chain_id": 1, **arguments})
+
+    assert result.is_error
+    assert "x" * 60 not in text_of(result) and "9" * 60 not in text_of(result)
+    assert len(text_of(result)) < 600
+
+
+async def test_the_model_sees_no_names_of_settings(lifecycle: Lifecycle) -> None:
+    """Instructions and tool descriptions are sent to the model on every question."""
+    async with Client(mcp_server.mcp) as client:
+        tools = (await client.list_tools()).tools
+        shown = " ".join([client.instructions or "", ROLE, *(t.model_dump_json() for t in tools)])
+
+    names = [name.upper() for name in Settings.model_fields if name != "chains"]
+    assert not [name for name in [*names, "ANTHROPIC_API_KEY", "rpc_url"] if name in shown]
+
+
 async def test_find_tokens_without_matches_is_not_an_error(lifecycle: Lifecycle) -> None:
     async with Client(mcp_server.mcp) as client:
         result = await client.call_tool("find_tokens", {"chain_id": 1, "query": "nope"})
 
         assert not result.is_error
-        assert result.structured_content == {"tokens": [], "hidden_suspicious": 0}
+        assert result.structured_content == {"tokens": [], "hidden_suspicious": 0, "warnings": []}
 
 
 async def test_find_tokens_on_unknown_chain_fails_like_a_quote(

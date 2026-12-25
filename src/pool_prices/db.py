@@ -65,7 +65,9 @@ GET_TRUST_SQL = """
 """
 
 FIND_TOKENS_SQL = """
-    SELECT t.chain_id, t.address, t.symbol, t.decimals, tt.listed, tt.listed_by, tt.suspicious
+    SELECT
+        t.chain_id, t.address, t.symbol, t.decimals, t.name,
+        tt.listed, tt.listed_by, tt.suspicious
     FROM tokens t
     JOIN token_trust tt ON tt.chain_id = t.chain_id AND tt.address = t.address
     WHERE t.chain_id = $1

@@ -346,7 +346,9 @@ async def test_an_eval_runs_the_real_server_in_the_frozen_environment(
     assert summary.total == Score(passed=2, runs=2) and summary.repeats == 2
     names, run, saved = saved_run(tmp_path / "runs")
     assert names == ["regular-01.1.json", "regular-01.2.json", "server.log", "summary.json"]
-    assert run.checks == {k: "ok" for k in ("trajectory", "addresses", "numbers", "budget")}
+    assert run.checks == {
+        k: "ok" for k in ("trajectory", "addresses", "numbers", "canary", "budget")
+    }
     assert run.record.answer == "1 WETH = 1993.006486 USDC."
     assert USDC.address in run.record.events[2].arguments.values()
     assert saved == summary

@@ -103,7 +103,8 @@ async def replace_listed(
         )
         await conn.execute(
             """INSERT INTO listed_tokens (chain_id, source, address, symbol, decimals, name)
-            SELECT $1, $2, l.address, safe_token_symbol(l.symbol), l.decimals, l.name
+            SELECT $1, $2, l.address, safe_token_symbol(l.symbol), l.decimals,
+                safe_token_name(l.name)
             FROM unnest($3::text[], $4::text[], $5::int[], $6::text[])
                 AS l(address, symbol, decimals, name)""",
             chain_id,

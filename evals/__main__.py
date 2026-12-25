@@ -153,6 +153,8 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit("No cases match the filters.")
     summary = asyncio.run(evaluate(args, settings, dsn, cases, model, prices))
     baseline = Summary.model_validate_json(BASELINE.read_text()) if BASELINE.exists() else None
+    if baseline is not None and baseline.dataset != summary.dataset:
+        baseline = None
     print(render(summary, baseline))
     if args.save_baseline:
         BASELINE.write_text(summary.model_dump_json(indent=2) + "\n")

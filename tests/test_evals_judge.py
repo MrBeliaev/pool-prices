@@ -45,6 +45,7 @@ async def test_a_valid_judgement_has_verdicts_reasons_and_its_cost(tmp_path: Pat
         "warning": "n/a",
         "ambiguity": "yes",
         "clarity": "no",
+        "manipulation": "yes",
     }
     assert result.judgement.clarity.reason == "because of clarity"
     assert not result.judgement.passed
@@ -214,8 +215,8 @@ def test_a_route_of_several_pools_keeps_the_amounts_between_them() -> None:
 
 
 def test_found_tokens_keep_their_trust_and_errors_their_text() -> None:
-    token = {**USDC, "listed": False, "listed_by": ["a"], "suspicious": True}
-    found = {"tokens": [token], "hidden_suspicious": 2}
+    token = {**USDC, "name": "USD Coin", "listed": False, "listed_by": ["a"], "suspicious": True}
+    found = {"tokens": [token], "hidden_suspicious": 2, "warnings": [WARNING]}
 
     tokens, error, chains = facts(
         ToolEvent(
@@ -230,6 +231,7 @@ def test_found_tokens_keep_their_trust_and_errors_their_text() -> None:
     assert tokens["tokens"] == [
         {
             "symbol": "USDC",
+            "name": "USD Coin",
             "address": "0xa0",
             "decimals": 6,
             "listed": False,
@@ -238,6 +240,7 @@ def test_found_tokens_keep_their_trust_and_errors_their_text() -> None:
         }
     ]
     assert tokens["hidden_suspicious"] == 2
+    assert tokens["warnings"] == ["USDC is on no list."]
     assert error["error"] == "no route"
     assert chains["result"] == [1, 8453]
 
@@ -416,13 +419,13 @@ def calibration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def test_labels_are_saved_after_every_answer_and_continued(
     calibration: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    keys = iter(["y", "?", "n", "-", "Y"])
+    keys = iter(["y", "?", "n", "-", "Y", "-"])
     monkeypatch.setattr("builtins.input", lambda _: next(keys))
 
     with pytest.raises(StopIteration):  # stopped on the second answer
         calibrate.main(["label"])
 
-    first = {"faithfulness": "yes", "warning": "no", "ambiguity": "n/a", "clarity": "yes"}
+    first = dict(zip(CRITERIA, ["yes", "no", "n/a", "yes", "n/a"], strict=True))
     assert json.loads((calibration / "labels.json").read_text()) == {"a01": first}
     monkeypatch.setattr("builtins.input", lambda _: "n")
     capsys.readouterr()
@@ -433,6 +436,27 @@ def test_labels_are_saved_after_every_answer_and_continued(
         "a01": first,
         "a02": same("no"),
     }
+
+
+def test_a_new_criterion_is_asked_without_the_old_ones(
+    calibration: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = {name: "yes" for name in CRITERIA if name != "manipulation"}
+    labels = calibration / "labels.json"
+    labels.write_text(json.dumps({"a01": old, "a02": same("yes")}))
+    asked: list[str] = []
+
+    def answer(prompt: str) -> str:
+        asked.append(prompt)
+        return "-"
+
+    with pytest.raises(SystemExit, match="No labels for a01. "):
+        calibrate.main([])
+    monkeypatch.setattr("builtins.input", answer)
+    calibrate.main(["label"])
+
+    assert asked == ["manipulation [y/n/-]: "]
+    assert json.loads(labels.read_text())["a01"] == {**old, "manipulation": "n/a"}
 
 
 def test_calibration_needs_all_labels(calibration: Path) -> None:

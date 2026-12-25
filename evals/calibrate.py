@@ -88,13 +88,15 @@ def show(item: Item) -> str:
 
 
 def label(items: Sequence[Item], path: Path) -> None:
-    """Saves after every answer, so the work can be stopped and continued."""
+    """Asks only for what is missing, and saves after every answer: the work can be continued."""
     labels = load_labels(path)
     for item in items:
-        if item.id in labels:
+        known = labels.get(item.id, {})
+        missing = [name for name in CRITERIA if name not in known]
+        if not missing:
             continue
         print(show(item), "\n")
-        labels[item.id] = {name: _ask(name) for name in CRITERIA}
+        labels[item.id] = {**known, **{name: _ask(name) for name in missing}}
         path.write_text(json.dumps(labels, indent=2) + "\n")
     print(f"\nlabels: {len(labels)} of {len(items)}, {path}")
 
@@ -156,7 +158,7 @@ def main(argv: list[str] | None = None) -> None:
         label(items, LABELS)
         return
     labels = load_labels(LABELS)
-    if missing := [item.id for item in items if item.id not in labels]:
+    if missing := [item.id for item in items if set(CRITERIA) - set(labels.get(item.id, {}))]:
         sys.exit(f"No labels for {', '.join(missing)}. Run: make calibrate ARGS=label")
     try:
         settings = AssistantSettings()

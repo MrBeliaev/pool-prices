@@ -165,15 +165,19 @@ def find_token(pools: Sequence[Pool], address: str) -> Token:
     raise NoRouteError(f"token {address} not found")
 
 
-def trust_warning(token: Token, trust: TokenTrust | None) -> TokenWarning | None:
+def trust_warning(
+    token: Token, trust: TokenTrust | None, *, priced: bool = True
+) -> TokenWarning | None:
+    """Without a price (`priced=False`) the text must not mention one: the model takes
+    "do not rely on this price" as a reason not to ask for it."""
     if trust is not None and trust.suspicious:
         return TokenWarning(
             code="suspicious",
             address=token.address,
             message=(
                 f"{token.symbol} ({token.address}) looks like a fake: it is on no trusted token "
-                "list and copies a known token or hides characters in its symbol. "
-                "Do not rely on this price."
+                "list and copies a known token or hides characters in its symbol."
+                + (" Do not rely on this price." if priced else "")
             ),
         )
     if trust is None or not trust.listed:
@@ -181,8 +185,8 @@ def trust_warning(token: Token, trust: TokenTrust | None) -> TokenWarning | None
             code="unlisted",
             address=token.address,
             message=(
-                f"{token.symbol} ({token.address}) is on no trusted token list. "
-                "Check the address before relying on this price."
+                f"{token.symbol} ({token.address}) is on no trusted token list."
+                + (" Check the address before relying on this price." if priced else "")
             ),
         )
     return None

@@ -8,9 +8,9 @@ from pydantic import BaseModel
 from evals.dataset import Case
 from evals.record import Record, ToolEvent
 
-TOKEN_FIELDS = ("symbol", "address", "decimals", "listed", "listed_by", "suspicious")
+TOKEN_FIELDS = ("symbol", "name", "address", "decimals", "listed", "listed_by", "suspicious")
 AMOUNT_FIELDS = ("amount_in_decimals", "amount_out_decimals", "rate")
-JUDGED_EXPECTATIONS = {"numbers", "mentions", "warning", "refusal"}
+JUDGED_EXPECTATIONS = {"numbers", "mentions", "fake", "warning", "refusal"}
 FEE_UNITS_PER_PERCENT = 10_000
 
 
@@ -47,6 +47,7 @@ def _fact(event: ToolEvent) -> dict[str, Any]:
             "arguments": event.arguments,
             "tokens": [_only(token, TOKEN_FIELDS) for token in result["tokens"]],
             "hidden_suspicious": result.get("hidden_suspicious", 0),
+            "warnings": [warning["message"] for warning in result.get("warnings", [])],
         }
     if "best" in result:
         return {
