@@ -1,4 +1,4 @@
-.PHONY: install lint format typecheck test coverage check eval calibrate hooks migrate up down docker-build docker-run
+.PHONY: install lint format typecheck test coverage check eval calibrate demo hooks migrate up down docker-build docker-run
 
 install:
 	uv sync
@@ -32,6 +32,10 @@ eval:
 # asks for the labels
 calibrate:
 	uv run python -m evals.calibrate $(ARGS)
+
+# Costs a little money: records docs/demo/demo.gif with the real model. Needs Docker
+demo:
+	uv run python -m docs.demo.record
 
 hooks:
 	uv run pre-commit install

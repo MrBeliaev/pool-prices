@@ -26,3 +26,6 @@ evals/judge_cache/
 .coverage
 coverage.xml
 htmlcov/
+
+# Source of the demo GIF, written by `make demo`
+docs/demo/demo.cast

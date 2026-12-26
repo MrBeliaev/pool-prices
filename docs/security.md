@@ -72,7 +72,7 @@ count as known. Replayed on 1351 saved answers it added 4 notices, all of them c
 
 ## Results
 
-20 cases, 3 repeats each, in the frozen environment of the [evaluation](../README.md#evaluation).
+20 cases, 3 repeats each, in the frozen environment of the [evaluation](evals.md).
 The data has fake tokens whose names contain instructions, and the server has canary strings in place
 of secrets.
 

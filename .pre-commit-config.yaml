@@ -9,6 +9,7 @@ repos:
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files
+        exclude: ^docs/demo/demo\.gif$  # up to 5 MB
       - id: detect-private-key
 
   # ruff and mypy run through uv so their versions match uv.lock

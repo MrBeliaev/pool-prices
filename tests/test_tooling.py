@@ -3,6 +3,11 @@
 import re
 from pathlib import Path
 
+import pytest
+
+from pool_prices.assistant.settings import AssistantSettings
+from pool_prices.config import Settings
+
 ROOT = Path(__file__).parent.parent
 
 
@@ -31,8 +36,29 @@ def test_docker_image_ships_sql_for_migrations() -> None:
     assert "--no-editable" in dockerfile
 
 
-def test_readme_documents_configuration_and_operations() -> None:
-    readme = (ROOT / "README.md").read_text()
+DOCUMENTS = [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]
+
+
+def prose(document: Path) -> str:
+    """The text without code blocks: a `#` or a link there is only an example."""
+    return re.sub(r"^```.*?^```", "", document.read_text(), flags=re.MULTILINE | re.DOTALL)
+
+
+def anchors(document: Path) -> set[str]:
+    """Anchors that GitHub makes from the headings."""
+    found: set[str] = set()
+    for heading in re.findall(r"^#+ (.+)$", prose(document), re.MULTILINE):
+        text = re.sub(r"\[([^]]*)\]\([^)]*\)", r"\1", heading).strip().lower()
+        slug = re.sub(r"[^\w\- ]", "", text).replace(" ", "-")
+        number = 0
+        while (unique := f"{slug}-{number}" if number else slug) in found:
+            number += 1
+        found.add(unique)
+    return found
+
+
+def test_docs_describe_configuration_and_operations() -> None:
+    docs = "\n".join(document.read_text() for document in DOCUMENTS)
 
     for topic in (
         "DATABASE_URL",
@@ -51,7 +77,38 @@ def test_readme_documents_configuration_and_operations() -> None:
         "amount_in_decimals",
         "warnings",
     ):
-        assert topic in readme, topic
+        assert topic in docs, topic
+
+
+@pytest.mark.parametrize("document", DOCUMENTS, ids=lambda path: path.name)
+def test_links_between_documents_work(document: Path) -> None:
+    links = re.findall(r"\]\(([^)\s]+)\)", prose(document))
+    local = [link for link in links if not re.match(r"[a-z]+:", link)]
+
+    for link in local:
+        name, _, anchor = link.partition("#")
+        target = (document.parent / name).resolve() if name else document
+        assert target.exists(), link
+        if anchor:
+            assert anchor in anchors(target), link
+
+
+def test_readme_links_every_document() -> None:
+    readme = (ROOT / "README.md").read_text()
+
+    for document in DOCUMENTS[1:]:
+        assert f"](docs/{document.name})" in readme, document.name
+
+
+def test_env_example_lists_every_setting() -> None:
+    names = set(re.findall(r"^(?:# )?([A-Z_]+)=", (ROOT / ".env.example").read_text(), re.M))
+    service = {field.upper() for field in Settings.model_fields}
+    assistant = {
+        str(field.validation_alias or f"ASSISTANT_{name}").upper()
+        for name, field in AssistantSettings.model_fields.items()
+    }
+
+    assert names == service | assistant | {"TEST_DATABASE_URL", "EVAL_DATABASE_URL"}
 
 
 def test_env_example_uses_chains_and_no_legacy_rpc_url() -> None:
