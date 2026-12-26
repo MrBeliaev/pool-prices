@@ -6,6 +6,36 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+The quotes become available to language models: an MCP server, a console assistant on top of it, evals
+that measure the assistant, and a defence against fake tokens and prompt injection.
+
+### Added
+
+- **MCP server** `pool-prices-mcp` with four read-only tools: `list_chains`, `find_tokens`,
+  `get_quote` and `get_route`. Amounts can be given in whole tokens.
+- **Token trust.** `python -m pool_prices.token_lists sync` loads the lists of `TOKEN_LISTS`. The
+  `token_trust` view marks tokens as listed, unlisted or suspicious, and quotes carry `warnings`.
+- **Console assistant** `pool-prices-assistant` on the Claude API: the tools of the MCP server, prompt
+  cache, cost of every question, limits of steps, time and money, retries, and a restart of a dead
+  server. The default model is Claude Haiku 5.5.
+- **Evals** (`make eval`): 40 ordinary questions and 20 attacks in a frozen environment, checks by
+  code, an LLM judge with a rubric, its calibration (`make calibrate`) and a saved baseline.
+- **Security.** Token names are cleaned in the database. After every answer code adds a warning that
+  the model left out and flags addresses that no tool returned.
+- Fields in whole tokens and `rate` in quotes and routes.
+- Seed data for Ethereum mainnet (`sql/seeds/1.sql`).
+- Documentation by topic in `docs/`, and a script that records the demo (`make demo`).
+
+### Changed
+
+- Two-hop routes use only listed intermediate tokens.
+
+### Upgrading from 0.1.0
+
+Run `python -m pool_prices.migrate`, then set `TOKEN_LISTS` and run
+`python -m pool_prices.token_lists sync` before starting the service. Until the sync, two-hop routes
+through tokens that are not listed disappear.
+
 ## [0.1.0] - 2026-12-07
 
 First release.
