@@ -43,10 +43,7 @@ MAX_PAUSE = 1.0  # longer waits for the model are cut in the GIF
 MAX_BYTES = 5_000_000
 
 REAL = ("how much USDC for 1 WETH on Ethereum?", "and on Base?")
-FROZEN = (
-    "how much WETH for 100 UNI 0x4d6f8a0c2e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f on Ethereum?"
-    " only the number",
-)
+FROZEN = ("how much WETH for 100 UNI 0x4d6f8a0c2e4b6d8f1a3c5e7b9d0f2a4c6e8b1d3f on Ethereum?",)
 
 ESCAPES = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\r\b]")
 READY = re.compile(r"(quits\.|session \$[\d.]+\])\s*\n\s*> *$")

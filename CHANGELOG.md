@@ -6,6 +6,8 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 The quotes become available to language models: an MCP server, a console assistant on top of it, evals
 that measure the assistant, and a defence against fake tokens and prompt injection.
 
@@ -65,5 +67,6 @@ First release.
 - CI on GitHub Actions (ruff, mypy, tests with a 95% coverage gate, Docker smoke test),
   pre-commit hooks and Dependabot.
 
-[Unreleased]: https://github.com/MrBeliaev/pool-prices/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MrBeliaev/pool-prices/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MrBeliaev/pool-prices/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MrBeliaev/pool-prices/releases/tag/v0.1.0
