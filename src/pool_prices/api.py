@@ -140,7 +140,7 @@ def create_app(provider: PriceProvider | None = None, metrics: Metrics | None = 
         finally:
             stop_counting()
 
-    app = FastAPI(title="pool-prices", version="0.1.0", lifespan=lifespan)
+    app = FastAPI(title="pool-prices", version="0.2.0", lifespan=lifespan)
     if provider is not None:
         app.state.provider = provider
     install_middleware(app, metrics)

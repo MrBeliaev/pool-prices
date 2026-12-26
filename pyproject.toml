@@ -1,6 +1,6 @@
 [project]
 name = "pool-prices"
-version = "0.1.0"
+version = "0.2.0"
 description = "Async service that returns DEX swap quotes across pools, ranked best to worst"
 readme = "README.md"
 authors = [
