@@ -1,9 +1,9 @@
 import logging
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated
 
-from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field, StringConstraints
@@ -12,7 +12,10 @@ from pool_prices.api import QuoteResponse, RoutesResponse, quote_response, route
 from pool_prices.config import get_settings
 from pool_prices.errors import PoolPricesError
 from pool_prices.logsafe import describe_error
-from pool_prices.models import ADDRESS_PATTERN, UINT256_MAX, TokenSearch, TokenTrust, TokenWarning
+from pool_prices.mcp_context import ToolContext, runtime_of, serving
+from pool_prices.mcp_prompts import register_prompts
+from pool_prices.mcp_resources import register_resources
+from pool_prices.models import ADDRESS_PATTERN, UINT256_MAX, TokenSearch, TokenWarning
 from pool_prices.observability import configure_logging
 from pool_prices.runtime import Runtime, open_runtime
 from pool_prices.service import trust_warning
@@ -68,25 +71,19 @@ TokenQuery = Annotated[
 ]
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
-if TYPE_CHECKING:
-    ToolContext = Context[Runtime, Any]
-else:
-    ToolContext = Context
-
 
 @asynccontextmanager
 async def lifespan(_server: MCPServer[Runtime]) -> AsyncGenerator[Runtime]:
     settings = get_settings()
     configure_logging(settings.log_level, json_format=settings.log_json)
     async with open_runtime(settings) as runtime:
-        yield runtime
+        with serving(runtime):
+            yield runtime
 
 
 mcp = MCPServer("pool-prices", instructions=INSTRUCTIONS, lifespan=lifespan)
-
-
-def _runtime(ctx: ToolContext) -> Runtime:
-    return ctx.request_context.lifespan_context
+register_resources(mcp)
+register_prompts(mcp)
 
 
 @contextmanager
@@ -106,12 +103,7 @@ def _tool_errors() -> Generator[None]:
 def _search_warnings(found: TokenSearch, query: str) -> tuple[TokenWarning, ...]:
     """For fakes and for an exact address; other unlisted tokens only happen to fit the query."""
     asked = (t for t in found.tokens if t.suspicious or t.address == query.lower())
-    warnings = (
-        trust_warning(
-            token, TokenTrust(listed=token.listed, suspicious=token.suspicious), priced=False
-        )
-        for token in asked
-    )
+    warnings = (trust_warning(token, token.trust, priced=False) for token in asked)
     return tuple(warning for warning in warnings if warning is not None)
 
 
@@ -147,7 +139,7 @@ async def _resolve_amount(
 @mcp.tool(annotations=READ_ONLY)
 async def list_chains(ctx: ToolContext) -> list[int]:
     """Chain ids this server can quote on, in configuration order."""
-    return list(_runtime(ctx).chains.ids())
+    return list(runtime_of(ctx).chains.ids())
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -177,7 +169,7 @@ async def find_tokens(
       is shown.
     """
     with _tool_errors():
-        runtime = _runtime(ctx)
+        runtime = runtime_of(ctx)
         runtime.chains.get(chain_id)
         found = await runtime.db.find_tokens(
             chain_id, query, limit=limit, include_suspicious=include_suspicious
@@ -203,7 +195,7 @@ async def get_quote(
     before the price itself.
     """
     with _tool_errors():
-        runtime = _runtime(ctx)
+        runtime = runtime_of(ctx)
         amount = await _resolve_amount(runtime, chain_id, token_in, amount_in, amount_in_decimals)
         return quote_response(
             await runtime.provider.best_quote(chain_id, token_in, token_out, amount)
@@ -228,7 +220,7 @@ async def get_route(
     price itself.
     """
     with _tool_errors():
-        runtime = _runtime(ctx)
+        runtime = runtime_of(ctx)
         amount = await _resolve_amount(runtime, chain_id, token_in, amount_in, amount_in_decimals)
         return routes_response(
             await runtime.provider.best_route(chain_id, token_in, token_out, amount)

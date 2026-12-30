@@ -4,7 +4,7 @@ import json
 import os
 import signal
 import sys
-from collections.abc import Generator, Mapping
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, Protocol, TextIO
 
@@ -13,8 +13,10 @@ from prompt_toolkit import PromptSession
 from pydantic import ValidationError
 
 from pool_prices.assistant.agent import Agent, Answer, Ending, Limits
+from pool_prices.assistant.commands import COMMAND_PREFIX, Commands
 from pool_prices.assistant.pricing import ModelPrices, Spending, UnknownModelError, prices_of
 from pool_prices.assistant.session import (
+    ResourceText,
     SessionStartError,
     ToolOutcome,
     open_session,
@@ -25,10 +27,9 @@ from pool_prices.observability import configure_logging
 
 EXIT_COMMANDS = {"", "/exit", "/quit"}
 RESET_COMMAND = "/reset"
-COMMAND_PREFIX = "/"
 GREETING = (
     "Ask about DEX prices. Ctrl+C interrupts an answer; /reset clears the history; "
-    "/exit, an empty line or Ctrl+D quits."
+    "/help shows all commands; /exit, an empty line or Ctrl+D quits."
 )
 NOTES = {
     Ending.TOKEN_LIMIT: "The answer is cut off: the token limit was reached.",
@@ -206,8 +207,10 @@ def interrupts(task: asyncio.Task[Any]) -> Generator[None]:
         signal.signal(signal.SIGINT, previous)
 
 
-async def answer(agent: Agent, question: str, console: Console) -> None:
-    task = asyncio.create_task(agent.ask(question))
+async def answer(
+    agent: Agent, question: str, console: Console, attached: Sequence[ResourceText] = ()
+) -> None:
+    task = asyncio.create_task(agent.ask(question, attached))
     try:
         with interrupts(task):
             console.end(await task, agent.spent)
@@ -225,7 +228,7 @@ async def answer(agent: Agent, question: str, console: Console) -> None:
         console.failed(f"API error: {type(error).__name__}", agent.spent)
 
 
-async def chat(agent: Agent, reader: Reader, console: Console) -> None:
+async def chat(agent: Agent, commands: Commands, reader: Reader, console: Console) -> None:
     console.text(GREETING)
     while True:
         console.prompt()
@@ -234,12 +237,12 @@ async def chat(agent: Agent, reader: Reader, console: Console) -> None:
             return
         if line == RESET_COMMAND:
             agent.reset()
+            commands.reset()
             console.note("history cleared")
             continue
-        if line.startswith(COMMAND_PREFIX):
-            console.note(f"unknown command {line!r}, use {RESET_COMMAND} or /exit")
-            continue
-        await answer(agent, line, console)
+        question = await commands.run(line) if line.startswith(COMMAND_PREFIX) else line
+        if question is not None:
+            await answer(agent, question, console, commands.take_attached())
 
 
 def api_client(settings: AssistantSettings) -> anthropic.AsyncAnthropic:
@@ -285,7 +288,7 @@ async def run(settings: AssistantSettings, prices: ModelPrices, *, server_log: T
             prompt_cache=settings.prompt_cache,
         )
         reader = TerminalReader() if sys.stdin.isatty() else LineReader(sys.stdin.fileno())
-        await chat(agent, reader, console)
+        await chat(agent, Commands(session, console), reader, console)
 
 
 def main() -> None:

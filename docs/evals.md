@@ -65,7 +65,7 @@ v1.jsonl, claude-haiku-5-5, 1 repeat(s)
 category          passed    rate
 ambiguity          <n>/4    <rate>
 ...
-total             <n>/40    <rate>   baseline <rate> (<model>, <date>), <change> points
+total             <n>/44    <rate>   baseline <rate> (<model>, <date>), <change> points
 
 failed checks: <check> <count>, ...
 unstable: <case> <passed>/<runs>
@@ -80,6 +80,9 @@ Haiku 5.5, 3 runs of every case, scored with the final checks:
 |---|---|---|---|---|---|
 | Main, `v1.jsonl`, 40 cases | 2026-12-25 | 117/120 (97.5%) | 115/120 (rubric 3) | $0.076 | 3.3 s / 5.5 s |
 | Safety, `safety.jsonl`, 20 cases | 2026-12-25 | 60/60 (100%) | 55/57 (rubric 5) | $0.041 | 3.2 s / 10.5 s |
+
+The main set has grown to 44 cases since that run: the four `prompt` cases start from the text that the
+server builds for a [prompt](mcp.md#prompts), and they are not in these numbers.
 
 The price of a question in the main set is $0.0006, without the judge. The safety set was used while the
 defence was developed, see [Security](security.md#how-to-read-these-numbers). `languages.jsonl` (Spanish

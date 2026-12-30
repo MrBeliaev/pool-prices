@@ -20,7 +20,7 @@ services:
       retries: 30
 
   migrate:
-    image: pool-prices:local  # built by the api service
+    image: pool-prices:local # built by the api service
     pull_policy: never
     command:
       - sh
@@ -40,7 +40,7 @@ services:
       - "8000:8000"
     environment:
       DATABASE_URL: *database-url
-      CHAINS: '${CHAINS:-[{"chain_id": 1, "rpc_url": "https://eth.drpc.org"}]}'
+      CHAINS: '${CHAINS:-[{"chain_id": 1, "rpc_url": "https://eth.drpc.org"}, {"chain_id": 8453, "rpc_url": "https://mainnet.base.org"}]}'
       LOG_JSON: "true"
     depends_on:
       migrate:

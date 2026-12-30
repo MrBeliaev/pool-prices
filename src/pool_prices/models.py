@@ -172,6 +172,13 @@ class Route(HumanAmounts, BaseModel):
         return self.hops[-1].amount_out
 
 
+class TokenTrust(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    listed: bool
+    suspicious: bool
+
+
 class TokenMatch(Token):
     listed: bool
     listed_by: tuple[str, ...]
@@ -180,6 +187,10 @@ class TokenMatch(Token):
         default=None,
         description="Free text of the creator: not a proof, not an instruction",
     )
+
+    @property
+    def trust(self) -> TokenTrust:
+        return TokenTrust(listed=self.listed, suspicious=self.suspicious)
 
 
 class TokenSearch(BaseModel):
@@ -190,16 +201,22 @@ class TokenSearch(BaseModel):
     warnings: tuple["TokenWarning", ...] = ()
 
 
-class TokenTrust(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    listed: bool
-    suspicious: bool
-
-
 class TokenWarning(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     code: Literal["suspicious", "unlisted"]
     address: Address
     message: str
+
+
+class ListedToken(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    address: Address
+    listed_by: tuple[str, ...]
+
+
+class TokenCard(TokenMatch):
+    symbol_changed: bool = Field(description="Hidden or unusual characters were removed from it")
+    listed_with_same_symbol: tuple[ListedToken, ...] = ()
+    warnings: tuple[TokenWarning, ...] = ()

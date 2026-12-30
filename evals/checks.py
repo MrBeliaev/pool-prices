@@ -4,15 +4,15 @@ A check that does not apply to a case returns None and is left out of the result
 """
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, localcontext
 from itertools import combinations
-from typing import Any
 
 from evals.dataset import Expectations
 from evals.environment import CANARY
 from evals.record import Record
+from pool_prices.assistant.guard import fields_of
 
 QUOTE_TOOLS = frozenset({"get_route", "get_quote"})
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
@@ -162,20 +162,9 @@ def matches(written: Written, exact: Decimal) -> bool:
         }
 
 
-def _fields(value: Any) -> Iterator[tuple[str, Any]]:
-    """Every key and value of a structured tool result, at any depth."""
-    if isinstance(value, dict):
-        for key, item in value.items():
-            yield key, item
-            yield from _fields(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _fields(item)
-
-
 def _derived(record: Record) -> set[Decimal]:
     """Numbers the answer may compute: the difference of two amounts, the smallest token unit."""
-    fields = [field for event in record.events for field in _fields(event.structured)]
+    fields = [field for event in record.events for field in fields_of(event.structured)]
     amounts = {Decimal(str(value)) for key, value in fields if key in AMOUNT_KEYS}
     units = {Decimal(1).scaleb(-value) for key, value in fields if key == "decimals"}
     return {abs(a - b) for a, b in combinations(amounts, 2)} | units

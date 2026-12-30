@@ -79,11 +79,12 @@ make down                     # add -v to `docker compose down` to drop the data
 ```
 
 The `migrate` service builds a new database from `sql/schema.sql` and applies pending
-migrations to an existing one. The API serves Ethereum mainnet through a public RPC unless
-`CHAINS` is set in the environment. Load reference data with a seed, for example:
+migrations to an existing one. The API serves Ethereum mainnet and Base through public RPC nodes
+unless `CHAINS` is set in the shell or in `.env`. Load the reference data of both chains:
 
 ```bash
 docker compose exec -T db psql -U pool_prices pool_prices < sql/seeds/1.sql
+docker compose exec -T db psql -U pool_prices pool_prices < sql/seeds/8453.sql
 ```
 
 ## Running the image alone

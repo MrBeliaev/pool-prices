@@ -22,7 +22,7 @@ from pool_prices.assistant.context import (
 )
 from pool_prices.assistant.guard import Guard
 from pool_prices.assistant.pricing import ModelPrices, Spending, Usage, request_cost
-from pool_prices.assistant.session import ToolOutcome
+from pool_prices.assistant.session import ResourceText, ToolOutcome
 from pool_prices.assistant.tools import to_api_result, to_api_tools
 from pool_prices.retry import retry
 
@@ -184,8 +184,8 @@ class Agent:
         self._history.clear()
         self._guard.reset()
 
-    async def ask(self, question: str) -> Answer:
-        """Answers one question.
+    async def ask(self, question: str, attached: Sequence[ResourceText] = ()) -> Answer:
+        """Answers one question. `attached` goes to the model before it.
 
         The history keeps the question only together with a usable answer. Otherwise, also when
         the task is cancelled, the whole question is taken back: the API rejects a history with
@@ -193,8 +193,10 @@ class Agent:
         """
         self._compact()
         start = len(self._history)
-        self._history.append(question_message(question))
+        self._history.append(question_message(question, attached))
         self._guard.on_question(question)
+        for resource in attached:
+            self._guard.on_result(ToolOutcome(resource.text, structured=resource.structured))
         progress = _Progress()
         answered = False
         budget = asyncio.timeout(self._limits.seconds)

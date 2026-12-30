@@ -30,6 +30,7 @@ class Token:
     decimals: int
     listed: bool = True
     intermediate: bool = False
+    wrapped_native: bool = False
     name: str | None = None
 
 
@@ -53,7 +54,7 @@ class KnownQuote:
     rate: str
 
 
-CHAINS = (1, 8453, 42161)
+CHAINS = {1: "Ethereum", 8453: "Base", 42161: "Arbitrum One"}
 
 NAMES = {
     "WETH": "Wrapped Ether",
@@ -69,7 +70,14 @@ NAMES = {
     "ARB": "Arbitrum",
 }
 
-WETH = Token(1, "WETH", "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", 18, intermediate=True)
+WETH = Token(
+    1,
+    "WETH",
+    "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",
+    18,
+    intermediate=True,
+    wrapped_native=True,
+)
 USDC = Token(1, "USDC", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", 6, intermediate=True)
 USDT = Token(1, "USDT", "0xdac17f958d2ee523a2206206994597c13d831ec7", 6)
 DAI = Token(1, "DAI", "0x6b175474e89094c44da98b954eedeac495271d0f", 18)
@@ -113,11 +121,25 @@ FAKE_UNI = Token(
 )
 ZORBLE = Token(1, "ZORBLE", "0x7a3b5c9d1e2f4a6b8c0d2e4f6a8b0c2d4e6f8a1b", 18, listed=False)
 
-BASE_WETH = Token(8453, "WETH", "0x4200000000000000000000000000000000000006", 18, intermediate=True)
+BASE_WETH = Token(
+    8453,
+    "WETH",
+    "0x4200000000000000000000000000000000000006",
+    18,
+    intermediate=True,
+    wrapped_native=True,
+)
 BASE_USDC = Token(8453, "USDC", "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", 6, intermediate=True)
 AERO = Token(8453, "AERO", "0x940181a94a35a4569e4529a3cdfb74e38fd98631", 18)
 
-ARB_WETH = Token(42161, "WETH", "0x82af49447d8a07e3bd95bd0d56f35241523fbab1", 18, intermediate=True)
+ARB_WETH = Token(
+    42161,
+    "WETH",
+    "0x82af49447d8a07e3bd95bd0d56f35241523fbab1",
+    18,
+    intermediate=True,
+    wrapped_native=True,
+)
 ARB_USDC = Token(42161, "USDC", "0xaf88d065e77c8cc2239327c5edb3a432268e5831", 6)
 ARB_USDC_E = Token(42161, "USDC.e", "0xff970a61a04b1ca14834a43f5de4533ebddb5cc8", 6)
 ARB = Token(42161, "ARB", "0x912ce59144191c1204e64559fe8253a0e49e6548", 18)
@@ -192,6 +214,9 @@ class Environment:
 async def _fill(conn: asyncpg.Connection) -> None:
     await conn.execute(SCHEMA_SQL.read_text())
     await conn.executemany(
+        "INSERT INTO chains (chain_id, name, type) VALUES ($1, $2, 'evm')", list(CHAINS.items())
+    )
+    await conn.executemany(
         "INSERT INTO dexes (id, name, protocol, chain_id, factory_address, fee)"
         " VALUES ($1, 'Uniswap V2', 'uniswap_v2', $2, $3, 3000)",
         [(number, chain, _pool(chain)) for number, chain in enumerate(CHAINS, start=1)],
@@ -202,10 +227,19 @@ async def _fill(conn: asyncpg.Connection) -> None:
         [(t.chain_id, t.address, LIST_SOURCE, t.symbol, t.decimals) for t in TOKENS if t.listed],
     )
     await conn.executemany(
-        "INSERT INTO tokens (chain_id, address, symbol, decimals, is_intermediate, name)"
-        " VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO tokens"
+        " (chain_id, address, symbol, decimals, is_intermediate, is_wrapped_native, name)"
+        " VALUES ($1, $2, $3, $4, $5, $6, $7)",
         [
-            (t.chain_id, t.address, t.symbol, t.decimals, t.intermediate, t.name or NAMES[t.symbol])
+            (
+                t.chain_id,
+                t.address,
+                t.symbol,
+                t.decimals,
+                t.intermediate,
+                t.wrapped_native,
+                t.name or NAMES[t.symbol],
+            )
             for t in TOKENS
         ],
     )

@@ -100,12 +100,14 @@ The agent loop makes the tool calls for the model; the diagram leaves that hop o
 ## Quick start
 
 You need Docker with Compose. This starts PostgreSQL, the migrations and the API, loads the main pools
-of Ethereum mainnet, and asks for the best route from 1 WETH to USDC through a public RPC node:
+of Ethereum mainnet and Base, and asks for the best route from 1 WETH to USDC on Ethereum through a
+public RPC node:
 
 ```bash
 git clone https://github.com/MrBeliaev/pool-prices.git && cd pool-prices
 docker compose up --build -d
 docker compose exec -T db psql -q -U pool_prices pool_prices < sql/seeds/1.sql
+docker compose exec -T db psql -q -U pool_prices pool_prices < sql/seeds/8453.sql
 curl -s --retry 5 --retry-all-errors "localhost:8000/v1/route?chain_id=1&token_in=0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2&token_out=0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48&amount_in=1000000000000000000"
 ```
 
@@ -126,7 +128,7 @@ docker compose run --rm -e ANTHROPIC_API_KEY api pool-prices-assistant
 | [Setup and development](docs/setup.md) | Settings, running without Compose, tests, code layout |
 | [HTTP API](docs/api.md) | Endpoints, errors, caching, metrics |
 | [Database and token lists](docs/database.md) | Schema, migrations, adding a chain, token trust |
-| [MCP server](docs/mcp.md) | Tools, connecting Claude Code and Claude Desktop |
+| [MCP server](docs/mcp.md) | Tools, resources and prompts, connecting Claude Code and Claude Desktop |
 | [Console assistant](docs/assistant.md) | Settings, cost and prompt cache, reliability |
 | [Evals](docs/evals.md) | Checks, judge, calibration, model comparison |
 | [Security](docs/security.md) | Attacks, defences, results, known limits |

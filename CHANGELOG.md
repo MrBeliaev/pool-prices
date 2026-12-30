@@ -6,6 +6,23 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **MCP resources**: the configured chains, the trust rules, a token card and the intermediate tokens of a
+  chain.
+- **MCP prompts**: `compare_chains`, `check_token` and `best_route`, with strictly checked arguments.
+- **Assistant commands** `/help`, `/prompts`, `/prompt`, `/resources`, `/read` and `/attach`.
+- The `chains` table with names and types of chains, and `tokens.is_wrapped_native`. The seeds fill both
+  (migration 006).
+- Four eval cases that start from the text of a prompt.
+
+### Changed
+
+- The Docker Compose stack serves Base next to Ethereum mainnet by default.
+- A route sends about a third of the previous requests to the RPC node: web3 no longer asks for
+  `eth_chainId` twice before every `eth_call`.
+- `pool_tokens` has an index by token, so pools are found faster in a large database (migration 007).
+
 ## [0.2.0] - 2026-12-25
 
 The quotes become available to language models: an MCP server, a console assistant on top of it, evals

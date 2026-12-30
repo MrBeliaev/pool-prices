@@ -11,8 +11,10 @@ def make_web3(rpc_url: str, timeout_seconds: float = 10.0) -> AsyncWeb3[AsyncHTT
         request_kwargs={"timeout": ClientTimeout(total=timeout_seconds)},
         exception_retry_configuration=None,
     )
-
-    return AsyncWeb3(provider)
+    w3 = AsyncWeb3(provider)
+    # It asks for eth_chainId twice before every eth_call; open_chains checks the chain once.
+    w3.middleware_onion.remove("validation")
+    return w3
 
 
 @asynccontextmanager

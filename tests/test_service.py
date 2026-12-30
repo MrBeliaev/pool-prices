@@ -910,24 +910,12 @@ class Recorder:
         return []
 
 
-async def test_default_v2_quoter_uses_context_w3_multicall_and_block(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    recorder = Recorder()
-    monkeypatch.setattr(v2, "quote_many", recorder)
-    ctx = chain_ctx(324, multicall_address=ZKSYNC_MULTICALL)
-    pools = [make_pool(1)]
-
-    await QUOTERS["uniswap_v2"](ctx, make_dex(1, "uniswap_v2"), pools, WETH, USDC, 10**18, 77)
-
-    assert recorder.args == (ctx.w3, pools, WETH, USDC, 10**18)
-    assert recorder.kwargs == {"multicall_address": ZKSYNC_MULTICALL, "block_identifier": 77}
-
-
 @pytest.mark.parametrize(
-    ("protocol", "module"), [("uniswap_v3", v3), ("uniswap_v4", v4)], ids=["v3", "v4"]
+    ("protocol", "module"),
+    [("uniswap_v2", v2), ("uniswap_v3", v3), ("uniswap_v4", v4)],
+    ids=["v2", "v3", "v4"],
 )
-async def test_default_v3_v4_quoters_use_context_w3_multicall_and_block(
+async def test_default_quoters_use_context_w3_multicall_and_block(
     monkeypatch: pytest.MonkeyPatch, protocol: DexProtocol, module: Any
 ) -> None:
     recorder = Recorder()

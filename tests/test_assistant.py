@@ -29,8 +29,10 @@ from pool_prices import mcp_server
 from pool_prices.assistant import cli
 from pool_prices.assistant.agent import Answer, Ending
 from pool_prices.assistant.cli import Console, LineReader
+from pool_prices.assistant.commands import Commands
 from pool_prices.assistant.pricing import Spending, Usage
 from pool_prices.assistant.session import (
+    ResourceText,
     SessionStartError,
     ToolOutcome,
     open_session,
@@ -687,11 +689,12 @@ async def test_waiting_for_input_can_be_cancelled() -> None:
         os.close(write_end)
 
 
-async def run_chat(typed_text: str, api: FakeApi) -> str:
+async def run_chat(typed_text: str, api: FakeApi, session: FakeSession | None = None) -> str:
     out = io.StringIO()
     async with typed(typed_text.encode()) as reader:
         console = Console(out)
-        await cli.chat(make_agent(api, listener=console), reader, console)
+        agent = make_agent(api, listener=console)
+        await cli.chat(agent, Commands(session or FakeSession(), console), reader, console)
     return out.getvalue()
 
 
@@ -714,14 +717,129 @@ async def test_chat_reset_command_clears_the_history() -> None:
     assert api.messages(1) == [question("two")]
 
 
-@pytest.mark.parametrize("command", ["/reset:", "/help", "/"])
+@pytest.mark.parametrize("command", ["/reset:", "/prompt", "/read", "/"])
 async def test_chat_does_not_send_unknown_commands_to_the_model(command: str) -> None:
     api = FakeApi(reply(text("Five")))
 
     output = await run_chat(f"{command}\nprice?\n", api)
 
-    assert f"unknown command {command!r}, use /reset or /exit" in output
+    assert f"unknown command {command!r}, use /help" in output
     assert len(api.requests) == 1 and api.messages(0) == [question("price?")]
+
+
+async def test_help_lists_the_commands() -> None:
+    output = await run_chat("/help\n", FakeApi())
+
+    commands = ("/prompts", "/prompt", "/resources", "/read", "/attach", "/reset", "/exit")
+    assert all(f"{command} " in output for command in commands)
+
+
+async def test_prompts_and_resources_are_listed_without_the_model() -> None:
+    api = FakeApi()
+
+    output = await run_chat("/prompts\n/resources\n", api)
+
+    assert "compare: Compare chains" in output and "token: Symbol" in output
+    assert "note (optional): Any" in output
+    assert "test://card/{id}" in output and "Card: What is known" in output
+    assert api.requests == []
+
+
+async def test_prompt_becomes_an_ordinary_question() -> None:
+    api = FakeApi(reply(text("Done")))
+    session = FakeSession()
+
+    output = await run_chat('/prompt compare token="W ETH"\n', api, session)
+
+    assert session.prompt_calls == [("compare", {"token": "W ETH"})]
+    assert api.messages(0) == [question("Compare W ETH")]
+    assert output.index("Compare W ETH") < output.index("Done")
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("/prompt nope a=b", "unknown prompt 'nope', use /prompts"),
+        ("/prompt compare", "missing arguments: token"),
+        ("/prompt compare WETH", "write arguments as name=value, not 'WETH'"),
+        ("/prompt compare tokn=WETH", "unknown argument 'tokn', compare takes token, note"),
+        ("/prompt compare token=A token=B", "argument 'token' is given twice"),
+        ("/prompt compare token=bad", "error: token must be a symbol"),
+        ('/prompt compare token="A', "a quote is not closed"),
+        ("/read test://nope", "error: Unknown resource"),
+        ("/read test://slow", "error: the server did not respond in time"),
+        ("/read test://dead", "error: the server is not available"),
+        ("/attach", "nothing to attach, use /read first"),
+    ],
+)
+async def test_command_errors_do_not_reach_the_model(command: str, message: str) -> None:
+    api = FakeApi()
+
+    output = await run_chat(f"{command}\n", api)
+
+    assert message in output
+    assert api.requests == []
+
+
+async def test_attached_resource_goes_into_the_next_question_only() -> None:
+    api = FakeApi(reply(text("a")), reply(text("b")))
+
+    output = await run_chat("/read test://card/1\n/attach\n/attach\none\ntwo\n", api)
+
+    attached = '<resource uri="test://card/1">\n{"symbol": "WETH"}\n</resource>'
+    first = {"role": "user", "content": [text(attached), text("one")]}
+    assert '{"symbol": "WETH"}' in output
+    assert api.messages(0) == [first]
+    assert api.messages(1)[0] == first and api.messages(1)[-1] == question("two")
+
+
+async def test_a_resource_that_was_only_shown_is_not_sent() -> None:
+    api = FakeApi(reply(text("a")))
+
+    await run_chat("/read test://card/1\none\n", api)
+
+    assert api.messages(0) == [question("one")]
+
+
+async def test_reset_also_drops_attached_resources() -> None:
+    api = FakeApi(reply(text("a")))
+
+    await run_chat("/read test://card/1\n/attach\n/reset\none\n", api)
+
+    assert api.messages(0) == [question("one")]
+
+
+async def test_guard_checks_an_answer_against_the_attached_resource() -> None:
+    known, invented = "0x" + "a" * 40, "0x" + "b" * 40
+    card = {"address": known, "warnings": [{"address": known, "message": "LINK is a copy."}]}
+    api = FakeApi(reply(text(f"{known} and {invented}")))
+    agent = make_agent(api)
+
+    answer = await agent.ask("what is it?", [ResourceText("test://card/1", "{}", card)])
+
+    assert "Warning: LINK is a copy." in answer.text
+    assert f"the address {invented} came" in answer.text
+    assert f"the address {known} came" not in answer.text
+
+
+async def test_session_reads_prompts_and_resources_of_the_server() -> None:
+    server = MCPServer("small")
+    server.prompt(name="hello", description="Say hello")(lambda: "Hello!")
+    server.resource("test://plain", name="plain")(lambda: "just text")
+    server.resource("test://json", name="json", mime_type="application/json")(lambda: '{"a": 1}')
+
+    async with open_session(lambda: server, timeout_seconds=5) as session:
+        assert [p.name for p in await session.list_prompts()] == ["hello"]
+        assert await session.get_prompt("hello", {}) == "Hello!"
+        assert [(r.uri, r.title) for r in await session.list_resources()] == [
+            ("test://plain", "plain"),
+            ("test://json", "json"),
+        ]
+        plain = await session.read_resource("test://plain")
+        data = await session.read_resource("test://json")
+
+    assert (plain.text, plain.structured) == ("just text", None)
+    assert data.structured == {"a": 1}
 
 
 @pytest.mark.parametrize(

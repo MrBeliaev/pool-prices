@@ -8,12 +8,19 @@ from anthropic.types import (
     ToolParam,
 )
 
+from pool_prices.assistant.session import ResourceText
+
 CACHE_MARK: CacheControlEphemeralParam = {"type": "ephemeral"}
 OMITTED = "[result omitted: it belongs to an old question, call the tool again if needed]"
 
 
-def question_message(question: str) -> MessageParam:
-    return {"role": "user", "content": [{"type": "text", "text": question}]}
+def question_message(question: str, attached: Sequence[ResourceText] = ()) -> MessageParam:
+    """A question of the user, after the resources that the user attached to it."""
+    texts = [f'<resource uri="{item.uri}">\n{item.text}\n</resource>' for item in attached]
+    return {
+        "role": "user",
+        "content": [{"type": "text", "text": text} for text in (*texts, question)],
+    }
 
 
 def system_blocks(text: str, *, cache: bool) -> list[TextBlockParam]:

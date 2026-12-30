@@ -3,9 +3,9 @@ import functools
 import logging
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from pool_prices.cache import Clock, TTLCache
 from pool_prices.chain.registry import ChainContext, ChainRegistry
@@ -28,72 +28,22 @@ async def latest_block(ctx: ChainContext) -> int:
     return int(await ctx.w3.eth.block_number)
 
 
-async def _quote_v2(
-    ctx: ChainContext,
-    dex: Dex,
-    pools: Sequence[Pool],
-    token_in: Token,
-    token_out: Token,
-    amount_in: int,
-    block: int | None,
-) -> list[Quote]:
-    return await v2.quote_many(
-        ctx.w3,
-        pools,
-        token_in,
-        token_out,
-        amount_in,
-        multicall_address=ctx.multicall_address,
-        block_identifier=block,
-    )
+class DexModule(Protocol):
+    @property
+    def quote_many(self) -> Callable[..., Awaitable[list[Quote]]]: ...
 
 
-async def _quote_v3(
-    ctx: ChainContext,
-    dex: Dex,
-    pools: Sequence[Pool],
-    token_in: Token,
-    token_out: Token,
-    amount_in: int,
-    block: int | None,
-) -> list[Quote]:
-    return await v3.quote_many(
-        ctx.w3,
-        dex,
-        pools,
-        token_in,
-        token_out,
-        amount_in,
-        block,
-        multicall_address=ctx.multicall_address,
-    )
+def _quoter(module: DexModule) -> Quoter:
+    async def quote(ctx: ChainContext, *args: Any) -> list[Quote]:
+        return await module.quote_many(ctx.w3, *args, multicall_address=ctx.multicall_address)
 
-
-async def _quote_v4(
-    ctx: ChainContext,
-    dex: Dex,
-    pools: Sequence[Pool],
-    token_in: Token,
-    token_out: Token,
-    amount_in: int,
-    block: int | None,
-) -> list[Quote]:
-    return await v4.quote_many(
-        ctx.w3,
-        dex,
-        pools,
-        token_in,
-        token_out,
-        amount_in,
-        block,
-        multicall_address=ctx.multicall_address,
-    )
+    return quote
 
 
 QUOTERS: Mapping[DexProtocol, Quoter] = {
-    "uniswap_v2": _quote_v2,
-    "uniswap_v3": _quote_v3,
-    "uniswap_v4": _quote_v4,
+    "uniswap_v2": _quoter(v2),
+    "uniswap_v3": _quoter(v3),
+    "uniswap_v4": _quoter(v4),
 }
 
 
@@ -192,6 +142,23 @@ def trust_warning(
     return None
 
 
+def _collect[T](
+    chain_id: int, outcomes: Iterable[tuple[str, list[T] | BaseException]]
+) -> tuple[list[T], list[Exception]]:
+    """Joins the results of named searches. A failed one is logged and does not stop the others."""
+    found: list[T] = []
+    errors: list[Exception] = []
+    for name, outcome in outcomes:
+        if isinstance(outcome, Exception):
+            logger.error("chain %s: %s failed: %s", chain_id, name, describe_error(outcome))
+            errors.append(outcome)
+        elif isinstance(outcome, BaseException):
+            raise outcome
+        else:
+            found.extend(outcome)
+    return found, errors
+
+
 class PriceService:
     def __init__(
         self,
@@ -218,8 +185,10 @@ class PriceService:
             return cached
         try:
             loaded = tuple(a.lower() for a in await self._db.get_intermediates(chain_id))
-        except Exception:
-            logger.warning("chain_id %s: could not load intermediates", chain_id, exc_info=True)
+        except Exception as error:
+            logger.warning(
+                "chain_id %s: could not load intermediates (%s)", chain_id, describe_error(error)
+            )
             return ()
         self._intermediates.set(chain_id, loaded)
 
@@ -355,23 +324,8 @@ class PriceService:
                 f"chain {ctx.chain_id}: timed out after {ctx.timeout}s"
             ) from error
 
-        quotes: list[Quote] = []
-        errors: list[Exception] = []
-        for dex, outcome in zip(dexes, outcomes, strict=True):
-            if isinstance(outcome, BaseException):
-                if not isinstance(outcome, Exception):
-                    raise outcome
-                logger.error(
-                    "chain %s: quoter for dex %s (%s) failed: %r",
-                    ctx.chain_id,
-                    dex.id,
-                    dex.protocol,
-                    describe_error(outcome),
-                )
-                errors.append(outcome)
-            else:
-                quotes.extend(outcome)
-
+        names = [f"quoter for dex {dex.id} ({dex.protocol})" for dex in dexes]
+        quotes, errors = _collect(ctx.chain_id, zip(names, outcomes, strict=True))
         if not quotes:
             if errors:
                 raise QuotersFailedError(
@@ -402,18 +356,7 @@ class PriceService:
             ),
             return_exceptions=True,
         )
-        routes: list[Route] = []
-        errors: list[Exception] = []
-        for outcome in outcomes:
-            if isinstance(outcome, BaseException):
-                if not isinstance(outcome, Exception):
-                    raise outcome
-                logger.error(
-                    "chain %s: route search failed: %s", ctx.chain_id, describe_error(outcome)
-                )
-                errors.append(outcome)
-            else:
-                routes.extend(outcome)
+        routes, errors = _collect(ctx.chain_id, [("route search", o) for o in outcomes])
         if not routes:
             if errors:
                 raise QuotersFailedError("route search failed") from errors[0]

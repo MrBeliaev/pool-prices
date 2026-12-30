@@ -18,8 +18,17 @@ from pool_prices.dex.v2 import (
     get_amount_out,
     quote_many,
 )
-from pool_prices.models import Pool, Token
+from pool_prices.models import Dex, Pool, Token
 from tests.fakechain import FAIL, FakeChain, addr, reserves_data
+
+V2_DEX = Dex(
+    id=1,
+    chain_id=1,
+    name="Uniswap V2",
+    protocol="uniswap_v2",
+    factory_address=addr(900),
+    fee=3_000,
+)
 
 
 def test_selectors_match_known_values() -> None:
@@ -63,6 +72,17 @@ async def test_aggregate3_reports_failed_and_empty_calls(chain: FakeChain) -> No
         CallResult(False, b""),
         CallResult(True, b""),
     ]
+
+
+async def test_aggregate3_sends_one_request_and_never_asks_for_the_chain_id(
+    chain: FakeChain,
+) -> None:
+    async with open_web3(chain.url) as w3:
+        await aggregate3(w3, [Call(addr(1), b"")])
+        await aggregate3(w3, [Call(addr(1), b"")], block_identifier=77)
+
+    assert chain.methods == ["eth_call", "eth_call"]
+    assert chain.eth_call_blocks == ["latest", hex(77)]
 
 
 async def test_aggregate3_without_calls_makes_no_request(chain: FakeChain) -> None:
@@ -115,7 +135,7 @@ async def test_quote_many_skips_broken_empty_and_unrelated_pools(
 
     with caplog.at_level(logging.INFO, logger="pool_prices.dex.v2"):
         async with open_web3(chain.url) as w3:
-            quotes = await quote_many(w3, pools, weth, usdc, 10**18)
+            quotes = await quote_many(w3, V2_DEX, pools, weth, usdc, 10**18)
 
     assert [q.pool.address for q in quotes] == [good1, good2]  # order is preserved
     assert quotes[0].amount_out == get_amount_out(10**18, 1_000 * 10**18, 2_000_000 * 10**6, 3_000)
@@ -132,7 +152,7 @@ async def test_quote_many_with_no_matching_pools_makes_no_request(
     pools = [Pool(address=addr(1), dex_id=1, tokens=(weth, dai), fee=3_000)]
 
     async with open_web3(chain.url) as w3:
-        assert await quote_many(w3, pools, weth, usdc, 10**18) == []
+        assert await quote_many(w3, V2_DEX, pools, weth, usdc, 10**18) == []
     assert chain.chunk_sizes == []
 
 

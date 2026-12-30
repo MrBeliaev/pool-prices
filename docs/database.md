@@ -22,8 +22,9 @@ python -m pool_prices.migrate mark 001 002    # record migrations that were appl
 
 | Table | Content |
 |---|---|
+| `chains` | `chain_id`, name and `type`: `evm`, `solana`, `tron`, `ton`, `sui`, `aptos`, `starknet`, `near` or `cosmos` |
 | `dexes` | One row per DEX deployment: `protocol` (`uniswap_v2`, `uniswap_v3`, `uniswap_v4`), `chain_id`, factory, quoter, default fee (V2) |
-| `tokens` | `chain_id`, address, symbol, name, decimals, `is_intermediate`, and the trust data: `listed_by`, `added_by`, `symbol_raw`, `name_raw` |
+| `tokens` | `chain_id`, address, symbol, name, decimals, `is_intermediate`, `is_wrapped_native`, and the trust data: `listed_by`, `added_by`, `symbol_raw`, `name_raw` |
 | `listed_tokens` | Entries of the synced token lists: `chain_id`, address, `source`, symbol, decimals, name |
 | `pools` | Pool address (V4: 32-byte pool id), DEX, fee, V4 `tick_spacing` and `hooks` |
 | `pool_tokens` | Tokens of each pool, in pool order |
@@ -33,6 +34,7 @@ Rules enforced by the database:
 - A pool's DEX and all its tokens are on the same chain (composite foreign keys).
   `chain_id` of `pools` and `pool_tokens` is filled automatically when omitted.
 - Addresses are stored lowercase.
+- A chain has at most one wrapped native token.
 - Token symbols keep only `A-Z a-z 0-9 . + _ $ -`, at most 20 characters. `symbol_raw` keeps
   the original.
 - Token names are free text of their creators, so they are cleaned: no tags, control or invisible
@@ -41,9 +43,14 @@ Rules enforced by the database:
 - A V2 DEX has a default fee, other protocols set the fee per pool.
 - V4 pools have `tick_spacing` and `hooks`, other pools have neither.
 
+The service quotes only on `evm` chains. The other types are reserved: those chains have no EVM chain id,
+their addresses can be case-sensitive, and their DEXes need clients of their own. The table only describes
+chains; `CHAINS` decides which of them are served. A chain that is missing from the table works and is shown
+as `chain <id>`.
+
 ## Adding a chain
 
-1. Write a seed file `sql/seeds/<chain_id>.sql` with the chain's DEXes, tokens, pools and
+1. Write a seed file `sql/seeds/<chain_id>.sql` with the chain itself, its DEXes, tokens, pools and
    pool tokens; use [`sql/seeds/8453.sql`](../sql/seeds/8453.sql) (Base) as an example.
    Take factory and quoter addresses from the official deployment docs of each DEX,
    lowercase. Seeds are idempotent, so they can be re-applied.
@@ -61,6 +68,12 @@ UPDATE tokens SET is_intermediate = true WHERE chain_id = 8453 AND address = '0x
 Only listed tokens are used: a flagged token with an empty `listed_by` is ignored.
 
 The service picks the change up within `INTERMEDIATES_TTL` seconds, without a restart.
+
+## Wrapped native token
+
+`is_wrapped_native` marks the token that wraps the native coin of the chain, such as WETH on Ethereum and
+Base. The seeds set it; the MCP server shows it in the [list of chains](mcp.md#resources). As with
+intermediate tokens, a flagged token with an empty `listed_by` is ignored.
 
 ## Token lists
 
