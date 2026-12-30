@@ -1,3 +1,21 @@
+CREATE TABLE IF NOT EXISTS chains (
+    chain_id BIGINT PRIMARY KEY CHECK (chain_id > 0),
+    name TEXT NOT NULL CHECK (name ~ '^[A-Za-z0-9][A-Za-z0-9 .-]{0,39}$'),
+    type TEXT NOT NULL CHECK (
+        type IN (
+            'evm',
+            'solana',
+            'tron',
+            'ton',
+            'sui',
+            'aptos',
+            'starknet',
+            'near',
+            'cosmos'
+        )
+    )
+);
+
 CREATE TABLE IF NOT EXISTS dexes (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -50,6 +68,7 @@ CREATE TABLE IF NOT EXISTS tokens (
     symbol_raw TEXT NOT NULL,
     name TEXT,
     name_raw TEXT,
+    is_wrapped_native BOOLEAN NOT NULL DEFAULT false,
     UNIQUE (chain_id, address),
     UNIQUE (id, chain_id),
     CONSTRAINT tokens_address_lowercase CHECK (address = lower(address)),
@@ -114,8 +133,13 @@ CREATE TABLE IF NOT EXISTS pool_tokens (
     FOREIGN KEY (token_id, chain_id) REFERENCES tokens (id, chain_id)
 );
 
+CREATE INDEX IF NOT EXISTS pool_tokens_token_idx ON pool_tokens (token_id);
+
 CREATE INDEX IF NOT EXISTS tokens_intermediate_idx
     ON tokens (chain_id) WHERE is_intermediate;
+
+CREATE UNIQUE INDEX IF NOT EXISTS tokens_wrapped_native_idx
+    ON tokens (chain_id) WHERE is_wrapped_native;
 
 CREATE OR REPLACE FUNCTION pools_fill_chain() RETURNS trigger AS $$
 BEGIN

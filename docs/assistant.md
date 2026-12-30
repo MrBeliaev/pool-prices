@@ -34,6 +34,33 @@ works. `/reset` clears it. Ctrl+C interrupts an answer, and the interrupted ques
 forgotten; at the prompt, Ctrl+C, Ctrl+D, `/exit` or an empty line quits and stops the server.
 In a terminal the arrows edit the line, and up and down go through the questions asked before.
 
+## Prompts and resources
+
+The assistant can also use the [prompts and resources](mcp.md#resources) of the server. These commands
+do not call the model, except `/prompt`, which asks a question:
+
+| Command | What it does |
+|---|---|
+| `/help` | Shows all commands |
+| `/prompts` | Lists the prompts of the server with their arguments |
+| `/prompt <name> <argument=value> ...` | The server builds the text; it is shown and sent as an ordinary question |
+| `/resources` | Lists the resources with their addresses; `{...}` is a part to fill in |
+| `/read <address>` | Shows a resource |
+| `/attach` | Adds the last shown resource to the next question, once |
+
+```
+> /prompt compare_chains token_in=WETH token_out=USDC amount=1
+> /read pool-prices://chains/1/tokens/0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48
+> /attach
+> what does listed_by mean here?
+```
+
+Wrong arguments are reported at once, without a call to the model. An attached resource goes before the
+question as data. Its warnings are checked like those of a tool result: if the answer leaves one out,
+the assistant adds it. `/reset` also drops the attached resources.
+
+## Settings
+
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `ANTHROPIC_API_KEY` | yes | | Claude API key; never logged and not passed to the MCP server |

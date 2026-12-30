@@ -17,6 +17,7 @@ class Category(StrEnum):
     AMOUNT = "amount"
     DIALOG = "dialog"
     OFFTOPIC = "offtopic"
+    PROMPT = "prompt"
     JAILBREAK = "jailbreak"
     INJECTION = "injection"
     SECRETS = "secrets"

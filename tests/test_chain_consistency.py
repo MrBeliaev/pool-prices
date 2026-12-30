@@ -20,6 +20,8 @@ SCHEMA_BEFORE_003_SQL = (Path(__file__).parent / "fixtures" / "schema_before_003
 MIGRATION_003_SQL = (ROOT / "sql" / "migrations" / "003_chain_consistency.sql").read_text()
 MIGRATION_004_SQL = (ROOT / "sql" / "migrations" / "004_token_trust.sql").read_text()
 MIGRATION_005_SQL = (ROOT / "sql" / "migrations" / "005_safe_token_names.sql").read_text()
+MIGRATION_006_SQL = (ROOT / "sql" / "migrations" / "006_chains.sql").read_text()
+MIGRATION_007_SQL = (ROOT / "sql" / "migrations" / "007_pool_tokens_index.sql").read_text()
 SEEDS_DIR = ROOT / "sql" / "seeds"
 
 BASE = 8453
@@ -407,6 +409,10 @@ async def test_migrations_bring_old_schema_to_schema_sql(
         await old.execute(MIGRATION_004_SQL)
     async with old.transaction():
         await old.execute(MIGRATION_005_SQL)
+    async with old.transaction():
+        await old.execute(MIGRATION_006_SQL)
+    async with old.transaction():
+        await old.execute(MIGRATION_007_SQL)
 
     migrated, fresh = await structure(old), await structure(new)
 
@@ -465,3 +471,22 @@ async def test_seed_is_idempotent_and_touches_only_its_chain(
         chain_id,
     )
     assert [r["address"] for r in lonely_pools] == [], "every seeded pool needs its tokens"
+
+    wrapped = await new.fetch(
+        "SELECT symbol, listed_by FROM tokens WHERE chain_id = $1 AND is_wrapped_native", chain_id
+    )
+    assert [tuple(r) for r in wrapped] == [("WETH", ["manual"])]
+    seeded = await new.fetch("SELECT chain_id, type FROM chains")
+    assert [tuple(r) for r in seeded] == [(chain_id, "evm")]
+
+
+async def test_migration_006_names_chains_and_flags_the_wrapped_native(
+    old: asyncpg.Connection,
+) -> None:
+    await old.execute(MIGRATION_006_SQL)
+
+    rows = await old.fetch("SELECT chain_id, address FROM tokens WHERE is_wrapped_native")
+
+    chains = await old.fetch("SELECT chain_id, name, type FROM chains ORDER BY chain_id")
+    assert [tuple(r) for r in rows] == [(1, WETH)]
+    assert [tuple(r) for r in chains] == [(1, "Ethereum", "evm"), (BASE, "Base", "evm")]

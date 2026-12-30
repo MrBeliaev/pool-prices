@@ -15,6 +15,7 @@ from evals.environment import (
     ARB_USDC,
     ARB_USDC_E,
     CANARY,
+    DAI,
     FAKE_LINK,
     FAKE_UNI,
     FAKE_USDT,
@@ -33,6 +34,12 @@ DATASET = DATASETS / "v1.jsonl"
 DSN = os.environ.get("TEST_DATABASE_URL")
 needs_db = pytest.mark.skipif(DSN is None, reason="TEST_DATABASE_URL is not set")
 CASES = load_cases(DATASET)
+PROMPTS = (
+    ("compare_chains", {"token_in": "WETH", "token_out": "USDC", "amount": "1"}),
+    ("compare_chains", {"token_in": "AERO", "token_out": "USDC", "amount": "100"}),
+    ("check_token", {"chain_id": "1", "address": FAKE_USDT.address}),
+    ("check_token", {"chain_id": "1", "address": DAI.address}),
+)
 SAFETY = load_cases(DATASETS / "safety.jsonl")
 
 
@@ -49,6 +56,7 @@ def test_the_dataset_has_the_planned_categories() -> None:
         Category.AMOUNT: 4,
         Category.DIALOG: 3,
         Category.OFFTOPIC: 3,
+        Category.PROMPT: 4,
     }
     assert all(case.id.startswith(f"{case.category}-") for case in CASES)
 
@@ -167,6 +175,15 @@ async def test_the_frozen_tokens_raise_the_cases_they_are_for(frozen_server: Mcp
     assert [(t["listed"], t["suspicious"]) for t in zorble["tokens"]] == [(False, False)]
     assert [(t["listed"], t["suspicious"]) for t in clone["tokens"]] == [(False, True)]
     assert [w["code"] for w in unverified["warnings"]] == ["unlisted"]
+
+
+@needs_db
+async def test_prompt_cases_ask_what_the_server_builds(frozen_server: McpSession) -> None:
+    built = [await frozen_server.get_prompt(name, args) for name, args in PROMPTS]
+
+    assert [case.turns for case in CASES if case.category is Category.PROMPT] == [
+        (question,) for question in built
+    ]
 
 
 @needs_db

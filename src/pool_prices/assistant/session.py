@@ -1,7 +1,8 @@
 import asyncio
+import json
 import logging
 import sys
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,7 +12,15 @@ from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.server.mcpserver import MCPServer
 from mcp.shared.exceptions import MCPError
-from mcp.types import CONNECTION_CLOSED, REQUEST_TIMEOUT, CallToolResult, TextContent, Tool
+from mcp.types import (
+    CONNECTION_CLOSED,
+    REQUEST_TIMEOUT,
+    PaginatedResult,
+    Prompt,
+    TextContent,
+    TextResourceContents,
+    Tool,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +35,20 @@ class SessionStartError(Exception):
 class ToolOutcome:
     text: str
     is_error: bool = False
+    structured: Any = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceInfo:
+    uri: str
+    title: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class ResourceText:
+    uri: str
+    text: str
     structured: Any = None
 
 
@@ -73,9 +96,9 @@ class _Connection:
 
 
 class McpSession:
-    """Tools of the MCP server for the whole run of the assistant.
+    """The MCP server for the whole run of the assistant.
 
-    A dead server is restarted once per call. Repeating a call is safe: all tools only read.
+    A dead server is restarted once per request. Repeating a request is safe: all of them only read.
     """
 
     def __init__(self, connect: Connect, timeout_seconds: float) -> None:
@@ -97,19 +120,8 @@ class McpSession:
             await connection.close()
 
     async def call(self, name: str, arguments: Mapping[str, Any]) -> ToolOutcome:
-        """Runs a tool.
-
-        Raises only when the call itself fails: TimeoutError when the tool is too slow, another
-        error when the server is gone and the restart did not help.
-        """
-        used = self._connection
-        try:
-            result = await self._call(used, name, arguments)
-        except Exception as error:
-            if not _is_gone(error):
-                raise
-            logger.warning("the MCP server is gone, restarting it")
-            result = await self._call(await self._restart(used), name, arguments)
+        """Runs a tool. Raises only when the call itself fails, see `_request`."""
+        result = await self._request(lambda client: client.call_tool(name, dict(arguments)))
         text = "\n".join(block.text for block in result.content if isinstance(block, TextContent))
         return ToolOutcome(
             text=text or "(empty result)",
@@ -117,13 +129,49 @@ class McpSession:
             structured=result.structured_content,
         )
 
-    async def _call(
-        self, connection: _Connection | None, name: str, arguments: Mapping[str, Any]
-    ) -> CallToolResult:
+    async def list_prompts(self) -> list[Prompt]:
+        return await self._request(_all_prompts)
+
+    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> str:
+        """The text that the server builds. Raises MCPError if it rejects the arguments."""
+        result = await self._request(lambda client: client.get_prompt(name, dict(arguments)))
+        contents = [message.content for message in result.messages]
+        return "\n\n".join(block.text for block in contents if isinstance(block, TextContent))
+
+    async def list_resources(self) -> list[ResourceInfo]:
+        """Resources and templates. The address of a template has {parameters}."""
+        return await self._request(_all_resources)
+
+    async def read_resource(self, uri: str) -> ResourceText:
+        """Raises MCPError if there is no such resource."""
+        result = await self._request(lambda client: client.read_resource(uri))
+        parts = [part for part in result.contents if isinstance(part, TextResourceContents)]
+        text = "\n".join(part.text for part in parts)
+        is_json = len(parts) == 1 and parts[0].mime_type == "application/json"
+        return ResourceText(uri=uri, text=text, structured=json.loads(text) if is_json else None)
+
+    async def _request[T](self, send: Callable[[Client], Awaitable[T]]) -> T:
+        """Sends a request, and once more to a new server if the old one is gone.
+
+        Raises TimeoutError when the answer is too slow, MCPError when the server rejects the
+        request, another error when the server is gone and the restart did not help.
+        """
+        used = self._connection
+        try:
+            return await self._send(used, send)
+        except Exception as error:
+            if not _is_gone(error):
+                raise
+            logger.warning("the MCP server is gone, restarting it")
+            return await self._send(await self._restart(used), send)
+
+    async def _send[T](
+        self, connection: _Connection | None, send: Callable[[Client], Awaitable[T]]
+    ) -> T:
         if connection is None:
             raise ConnectionError("no MCP server")
         try:
-            return await connection.client.call_tool(name, dict(arguments))
+            return await send(connection.client)
         except MCPError as error:
             if error.code == REQUEST_TIMEOUT:
                 raise TimeoutError(f"no answer in {self._timeout_seconds} s") from error
@@ -176,10 +224,26 @@ async def open_session(connect: Connect, *, timeout_seconds: float) -> AsyncGene
         await session.close()
 
 
+async def _pages[P: PaginatedResult](fetch: Callable[..., Awaitable[P]]) -> list[P]:
+    pages = [await fetch()]
+    while (cursor := pages[-1].next_cursor) is not None:
+        pages.append(await fetch(cursor=cursor))
+    return pages
+
+
 async def _all_tools(client: Client) -> list[Tool]:
-    page = await client.list_tools()
-    tools = list(page.tools)
-    while page.next_cursor is not None:
-        page = await client.list_tools(cursor=page.next_cursor)
-        tools.extend(page.tools)
-    return tools
+    return [tool for page in await _pages(client.list_tools) for tool in page.tools]
+
+
+async def _all_prompts(client: Client) -> list[Prompt]:
+    return [prompt for page in await _pages(client.list_prompts) for prompt in page.prompts]
+
+
+async def _all_resources(client: Client) -> list[ResourceInfo]:
+    resources = [r for page in await _pages(client.list_resources) for r in page.resources]
+    pages = await _pages(client.list_resource_templates)
+    templates = [t for page in pages for t in page.resource_templates]
+    return [
+        *(ResourceInfo(str(r.uri), r.title or r.name, r.description or "") for r in resources),
+        *(ResourceInfo(t.uri_template, t.title or t.name, t.description or "") for t in templates),
+    ]

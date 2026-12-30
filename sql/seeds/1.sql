@@ -1,5 +1,9 @@
 -- Ethereum mainnet (1). All addresses lowercase.
 
+INSERT INTO chains (chain_id, name, type) VALUES
+    (1, 'Ethereum', 'evm')
+ON CONFLICT (chain_id) DO NOTHING;
+
 INSERT INTO dexes (name, protocol, chain_id, factory_address, quoter_address, fee) VALUES
     ('Uniswap V2', 'uniswap_v2', 1, '0x5c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f', NULL, 3000),
     ('SushiSwap V2', 'uniswap_v2', 1, '0xc0aee478e3658e2610c5f7a4a2e1777ce9e4f2ac', NULL, 3000),
@@ -7,14 +11,15 @@ INSERT INTO dexes (name, protocol, chain_id, factory_address, quoter_address, fe
     ('Uniswap V4', 'uniswap_v4', 1, '0x000000000004444c5dc75cb358380d2e3de08a90', '0x52f0e24d1c21c8a0cb1e5a5dd6198556bd9e1203', NULL)
 ON CONFLICT (chain_id, factory_address) DO NOTHING;
 
-INSERT INTO tokens (chain_id, address, symbol, decimals, is_intermediate, name) VALUES
-    (1, '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', 'WETH', 18, true, 'Wrapped Ether'),
-    (1, '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', 'USDC', 6, true, 'USD Coin'),
-    (1, '0xdac17f958d2ee523a2206206994597c13d831ec7', 'USDT', 6, true, 'Tether USD'),
-    (1, '0x6b175474e89094c44da98b954eedeac495271d0f', 'DAI', 18, true, 'Dai Stablecoin'),
-    (1, '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', 'WBTC', 8, true, 'Wrapped BTC')
+INSERT INTO tokens (chain_id, address, symbol, decimals, is_intermediate, is_wrapped_native, name) VALUES
+    (1, '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', 'WETH', 18, true, true, 'Wrapped Ether'),
+    (1, '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48', 'USDC', 6, true, false, 'USD Coin'),
+    (1, '0xdac17f958d2ee523a2206206994597c13d831ec7', 'USDT', 6, true, false, 'Tether USD'),
+    (1, '0x6b175474e89094c44da98b954eedeac495271d0f', 'DAI', 18, true, false, 'Dai Stablecoin'),
+    (1, '0x2260fac5e5542a773aa44fbcfedf7c193bc2c599', 'WBTC', 8, true, false, 'Wrapped BTC')
 ON CONFLICT (chain_id, address) DO UPDATE SET
     is_intermediate = EXCLUDED.is_intermediate,
+    is_wrapped_native = EXCLUDED.is_wrapped_native,
     name = coalesce(tokens.name, EXCLUDED.name);
 
 INSERT INTO pools (dex_id, address, fee)

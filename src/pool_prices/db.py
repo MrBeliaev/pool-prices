@@ -5,7 +5,16 @@ from typing import Any, Protocol
 
 import asyncpg
 
-from pool_prices.models import Dex, Pool, Token, TokenMatch, TokenSearch, TokenTrust
+from pool_prices.models import (
+    Dex,
+    ListedToken,
+    Pool,
+    Token,
+    TokenCard,
+    TokenMatch,
+    TokenSearch,
+    TokenTrust,
+)
 
 GET_DEXES_SQL = """
     SELECT id, name, protocol, chain_id, factory_address, quoter_address, fee
@@ -46,16 +55,49 @@ FIND_POOLS_SQL = """
     ORDER BY p.id
 """
 
-GET_INTERMEDIATES_SQL = """
-    SELECT address FROM tokens
-    WHERE chain_id = $1 AND is_intermediate AND listed_by <> '{}'
-    ORDER BY id
-"""
+GET_CHAIN_NAME_SQL = "SELECT name FROM chains WHERE chain_id = $1"
 
 GET_TOKEN_SQL = """
     SELECT chain_id, address, symbol, decimals
     FROM tokens
     WHERE chain_id = $1 AND address = $2
+"""
+
+GET_INTERMEDIATE_TOKENS_SQL = """
+    SELECT chain_id, address, symbol, decimals
+    FROM tokens
+    WHERE chain_id = $1 AND is_intermediate AND listed_by <> '{}'
+    ORDER BY id
+    LIMIT 20
+"""
+
+GET_WRAPPED_NATIVE_SQL = """
+    SELECT chain_id, address, symbol, decimals
+    FROM tokens
+    WHERE chain_id = $1 AND is_wrapped_native AND listed_by <> '{}'
+"""
+
+GET_TOKEN_CARD_SQL = """
+    SELECT
+        t.chain_id, t.address, t.symbol, t.decimals, t.name,
+        tt.listed, tt.listed_by, tt.suspicious,
+        t.symbol_raw <> t.symbol AS symbol_changed
+    FROM tokens t
+    JOIN token_trust tt ON tt.chain_id = t.chain_id AND tt.address = t.address
+    WHERE t.chain_id = $1 AND t.address = $2
+"""
+
+GET_LISTED_WITH_SYMBOL_SQL = """
+    SELECT address, array_agg(DISTINCT source ORDER BY source) AS listed_by
+    FROM (
+        SELECT address, symbol, unnest(listed_by) AS source FROM tokens WHERE chain_id = $1
+        UNION ALL
+        SELECT address, symbol, source FROM listed_tokens WHERE chain_id = $1
+    ) AS known
+    WHERE lower(symbol) = lower($2) AND address <> $3
+    GROUP BY address
+    ORDER BY address
+    LIMIT 5
 """
 
 GET_TRUST_SQL = """
@@ -141,9 +183,31 @@ class DB:
         rows = await self._pool.fetch(FIND_POOLS_SQL, chain_id, addresses)
         return [pool_from_row(row) for row in rows]
 
+    async def get_chain_name(self, chain_id: int) -> str:
+        row = await self._pool.fetchrow(GET_CHAIN_NAME_SQL, chain_id)
+        return str(row["name"]) if row is not None else f"chain {chain_id}"
+
     async def get_intermediates(self, chain_id: int) -> list[str]:
-        rows = await self._pool.fetch(GET_INTERMEDIATES_SQL, chain_id)
-        return [row["address"].lower() for row in rows]
+        return [token.address for token in await self.get_intermediate_tokens(chain_id)]
+
+    async def get_intermediate_tokens(self, chain_id: int) -> tuple[Token, ...]:
+        rows = await self._pool.fetch(GET_INTERMEDIATE_TOKENS_SQL, chain_id)
+        return tuple(Token.model_validate(dict(row)) for row in rows)
+
+    async def get_wrapped_native(self, chain_id: int) -> Token | None:
+        row = await self._pool.fetchrow(GET_WRAPPED_NATIVE_SQL, chain_id)
+        return Token.model_validate(dict(row)) if row is not None else None
+
+    async def get_token_card(self, chain_id: int, address: str) -> TokenCard | None:
+        row = await self._pool.fetchrow(GET_TOKEN_CARD_SQL, chain_id, address.lower())
+        if row is None:
+            return None
+        card = TokenCard.model_validate(dict(row))
+        same = await self._pool.fetch(
+            GET_LISTED_WITH_SYMBOL_SQL, chain_id, card.symbol, card.address
+        )
+        listed = tuple(ListedToken.model_validate(dict(row)) for row in same)
+        return card.model_copy(update={"listed_with_same_symbol": listed})
 
     async def get_token(self, chain_id: int, address: str) -> Token | None:
         row = await self._pool.fetchrow(GET_TOKEN_SQL, chain_id, address.lower())

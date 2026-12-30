@@ -38,7 +38,7 @@ class Guard:
         """An error can repeat an address that the model invented, so it proves nothing."""
         if outcome.is_error:
             return
-        for key, value in _fields(outcome.structured):
+        for key, value in fields_of(outcome.structured):
             if key == "warnings" and isinstance(value, list):
                 self._warnings |= {warning["address"]: warning["message"] for warning in value}
             elif key != "name" and isinstance(value, str) and ADDRESS.fullmatch(value):
@@ -63,12 +63,12 @@ def _addresses(text: str) -> set[str]:
     return {address.lower() for address in ADDRESS.findall(text)}
 
 
-def _fields(value: Any) -> Iterator[tuple[str, Any]]:
+def fields_of(value: Any) -> Iterator[tuple[str, Any]]:
     """Every key and value of a structured result, at any depth."""
     if isinstance(value, dict):
         for key, item in value.items():
             yield key, item
-            yield from _fields(item)
+            yield from fields_of(item)
     elif isinstance(value, list):
         for item in value:
-            yield from _fields(item)
+            yield from fields_of(item)

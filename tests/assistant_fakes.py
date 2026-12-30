@@ -8,11 +8,12 @@ from typing import Any
 
 import httpx2
 from anthropic import AsyncAnthropic
-from mcp.types import Tool
+from mcp.shared.exceptions import MCPError
+from mcp.types import INVALID_PARAMS, Prompt, PromptArgument, Tool
 
 from pool_prices.assistant.agent import Agent, Limits
 from pool_prices.assistant.pricing import ModelPrices
-from pool_prices.assistant.session import ToolOutcome
+from pool_prices.assistant.session import ResourceInfo, ResourceText, ToolOutcome
 
 KEY = "sk-ant-s3cr3t"
 THINKING = {"type": "thinking", "thinking": "", "signature": "c2lnbmF0dXJl"}
@@ -175,6 +176,7 @@ class FakeSession:
     def __init__(self, **outcomes: ToolOutcome | Exception) -> None:
         self.outcomes = outcomes
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.prompt_calls: list[tuple[str, dict[str, str]]] = []
 
     async def call(self, name: str, arguments: Mapping[str, Any]) -> ToolOutcome:
         self.calls.append((name, dict(arguments)))
@@ -182,6 +184,32 @@ class FakeSession:
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
+
+    async def list_prompts(self) -> list[Prompt]:
+        arguments = [
+            PromptArgument(name="token", description="Symbol", required=True),
+            PromptArgument(name="note", description="Any", required=False),
+        ]
+        return [Prompt(name="compare", description="Compare chains", arguments=arguments)]
+
+    async def get_prompt(self, name: str, arguments: Mapping[str, str]) -> str:
+        self.prompt_calls.append((name, dict(arguments)))
+        if arguments["token"] == "bad":
+            raise MCPError(INVALID_PARAMS, "token must be a symbol")
+        return f"Compare {arguments['token']}"
+
+    async def list_resources(self) -> list[ResourceInfo]:
+        return [ResourceInfo("test://card/{id}", "Card", "What is\n    known")]
+
+    async def read_resource(self, uri: str) -> ResourceText:
+        match uri:
+            case "test://card/1":
+                return ResourceText(uri, '{"symbol": "WETH"}', {"symbol": "WETH"})
+            case "test://slow":
+                raise TimeoutError
+            case "test://dead":
+                raise ConnectionError("s3cr3t")
+        raise MCPError(INVALID_PARAMS, "Unknown resource")
 
 
 class Recorder:

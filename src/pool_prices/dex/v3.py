@@ -6,8 +6,6 @@ from eth_abi.abi import decode, encode
 from web3 import AsyncWeb3
 
 from pool_prices.chain.multicall import (
-    DEFAULT_CHUNK_SIZE,
-    DEFAULT_MAX_CONCURRENT,
     MULTICALL3_ADDRESS,
     Call,
     CallResult,
@@ -65,8 +63,6 @@ async def quote_many(
     block: int | None = None,
     *,
     multicall_address: str = MULTICALL3_ADDRESS,
-    chunk_size: int = DEFAULT_CHUNK_SIZE,
-    max_concurrent: int = DEFAULT_MAX_CONCURRENT,
 ) -> list[Quote]:
     if dex.quoter_address is None:
         raise MisconfiguredDexError(f"Dex {dex.id}: {dex.name} has no quoter address configured")
@@ -87,8 +83,6 @@ async def quote_many(
         w3,
         calls,
         multicall_address=multicall_address,
-        chunk_size=chunk_size,
-        max_concurrent=max_concurrent,
         block_identifier=block,
     )
 

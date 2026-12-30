@@ -6,15 +6,13 @@ from eth_abi.abi import decode
 from web3 import AsyncWeb3
 
 from pool_prices.chain.multicall import (
-    DEFAULT_CHUNK_SIZE,
-    DEFAULT_MAX_CONCURRENT,
     MULTICALL3_ADDRESS,
     Call,
     aggregate3,
     selector,
 )
 from pool_prices.errors import InsufficientLiquidityError, UnsupportedPairError
-from pool_prices.models import Pool, Quote, Token
+from pool_prices.models import Dex, Pool, Quote, Token
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +71,6 @@ async def fetch_reserves_many(
     pair_addresses: Sequence[str],
     *,
     multicall_address: str = MULTICALL3_ADDRESS,
-    chunk_size: int = DEFAULT_CHUNK_SIZE,
-    max_concurrent: int = DEFAULT_MAX_CONCURRENT,
     block_identifier: int | None = None,
 ) -> list[tuple[int, int] | None]:
     calls = [Call(target=address, call_data=GET_RESERVES_SELECTOR) for address in pair_addresses]
@@ -82,8 +78,6 @@ async def fetch_reserves_many(
         w3,
         calls,
         multicall_address=multicall_address,
-        chunk_size=chunk_size,
-        max_concurrent=max_concurrent,
         block_identifier=block_identifier,
     )
 
@@ -139,16 +133,16 @@ async def quote(
 
 async def quote_many(
     w3: AsyncWeb3[Any],
+    dex: Dex,
     pools: Sequence[Pool],
     token_in: Token,
     token_out: Token,
     amount_in: int,
+    block: int | None = None,
     *,
     multicall_address: str = MULTICALL3_ADDRESS,
-    chunk_size: int = DEFAULT_CHUNK_SIZE,
-    max_concurrent: int = DEFAULT_MAX_CONCURRENT,
-    block_identifier: int | None = None,
 ) -> list[Quote]:
+    """`dex` is not needed here, the fee is in the pool: all dex modules have one signature."""
     candidates = [
         pool for pool in pools if len(pool.tokens) == 2 and pool.supports_pair(token_in, token_out)
     ]
@@ -157,9 +151,7 @@ async def quote_many(
         w3,
         [pool.address for pool in candidates],
         multicall_address=multicall_address,
-        chunk_size=chunk_size,
-        max_concurrent=max_concurrent,
-        block_identifier=block_identifier,
+        block_identifier=block,
     )
 
     quotes: list[Quote] = []

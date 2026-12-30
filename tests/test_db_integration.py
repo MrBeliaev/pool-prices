@@ -279,3 +279,72 @@ async def test_intermediates_index_is_partial_by_chain(db: DB) -> None:
     assert indexdef is not None
     assert "(chain_id)" in indexdef
     assert "WHERE is_intermediate" in indexdef
+
+
+async def test_pools_of_a_token_have_an_index(db: DB) -> None:
+    indexdef = await db._pool.fetchval(  # type: ignore[attr-defined]
+        "SELECT indexdef FROM pg_indexes"
+        " WHERE indexname = 'pool_tokens_token_idx' AND schemaname = current_schema()"
+    )
+
+    assert indexdef is not None
+    assert "(token_id)" in indexdef
+
+
+# --- tokens.is_wrapped_native flag ---
+
+
+async def _flag_wrapped(db: DB, address: str, listed_by: list[str]) -> None:
+    await db._pool.execute(  # type: ignore[attr-defined]
+        "UPDATE tokens SET is_wrapped_native = true, listed_by = $2"
+        " WHERE chain_id = 1 AND address = $1",
+        address,
+        listed_by,
+    )
+
+
+async def test_wrapped_native_is_the_flagged_token_of_the_chain(db: DB) -> None:
+    assert await db.get_wrapped_native(1) is None
+
+    await _flag_wrapped(db, WETH, ["manual"])
+
+    token = await db.get_wrapped_native(1)
+    assert token is not None and token.address == WETH
+    assert await db.get_wrapped_native(10) is None
+
+
+async def test_an_unlisted_token_is_never_the_wrapped_native(db: DB) -> None:
+    await _flag_wrapped(db, WETH, [])
+
+    assert await db.get_wrapped_native(1) is None
+
+
+async def test_a_chain_has_one_wrapped_native(db: DB) -> None:
+    await _flag_wrapped(db, WETH, ["manual"])
+
+    with pytest.raises(asyncpg.UniqueViolationError, match="tokens_wrapped_native_idx"):
+        await _flag_wrapped(db, DAI, ["manual"])
+
+
+# --- chains ---
+
+
+async def _add_chain(db: DB, chain_id: int, name: str, type_: str) -> None:
+    await db._pool.execute(  # type: ignore[attr-defined]
+        "INSERT INTO chains (chain_id, name, type) VALUES ($1, $2, $3)", chain_id, name, type_
+    )
+
+
+async def test_chain_name_comes_from_the_table_or_is_the_id(db: DB) -> None:
+    await _add_chain(db, 10, "OP Mainnet", "evm")
+
+    assert await db.get_chain_name(10) == "OP Mainnet"
+    assert await db.get_chain_name(777) == "chain 777"
+
+
+@pytest.mark.parametrize(
+    ("name", "type_"), [("Chain", "nonsense"), ("Two\nlines", "evm"), ("", "evm")]
+)
+async def test_a_chain_needs_a_known_type_and_a_plain_name(db: DB, name: str, type_: str) -> None:
+    with pytest.raises(asyncpg.CheckViolationError):
+        await _add_chain(db, 777, name, type_)
